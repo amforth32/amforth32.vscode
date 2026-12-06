@@ -7,7 +7,7 @@
   "license": "GPL-3.0-or-later",
   "engines": { "vscode": "^1.80.0" },
   "categories": ["Programming Languages", "Other"],
-  "//activationEvents": ["onLanguage:amforth-arm-asm", "onLanguage:amforth-rv-asm", "onLanguage:amforth-forth"],
+  "activationEvents": ["onStartupFinished"],
   "main": "./extension.js",
   "contributes": {
     "languages": [
@@ -52,6 +52,18 @@
         "**/*.fth": "amforth-forth",
         "**/*.4th": "amforth-forth",
         "**/*.forth": "amforth-forth"
+      }
+    },
+    "configuration": {
+      "title": "AmForth32",
+      "properties": {
+        "amforth32.defaultAssemblerLanguage": {
+          "type": "string",
+          "enum": ["none", "arm", "riscv"],
+          "enumDescriptions": ["Do not assign a language automatically.", "Use AmForth ARM Assembly.", "Use AmForth RISC-V Assembly."],
+          "default": "none",
+          "description": "Default language for .s, .S, .inc, .K, and .k assembler files outside arm/ and rv/ directories."
+        }
       }
     }
   }

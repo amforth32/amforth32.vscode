@@ -13,7 +13,7 @@ VS Code extension for Forth and GNU-style assembly used by amforth32 repository.
 - Hover a Forth word to see its stack-effect signature and description from `amforth.TOC` files in the workspace.
 - Hover an assembly instruction for its description, instruction format and addressing modes.
 
-The architecture is selected from the source tree path. The contributed file associations apply to `.s`, `.S`, and `.inc`; RISC-V `.K`/`.k` files are also associated. They do not claim every `.s` file outside the `arm/` and `rv/` trees. For files outside those trees, use **Change Language Mode** and choose the appropriate AmForth assembly mode.
+The architecture is selected from the source tree path. The contributed file associations apply to `.s`, `.S`, and `.inc`; RISC-V `.K`/`.k` files are also associated. To assign a language automatically to these assembler files outside `arm/` and `rv/`, set `amforth32.defaultAssemblerLanguage` to `arm` or `riscv` in Settings. It defaults to `none`, which leaves those files unchanged. This setting only assigns a language to files currently in Plain Text.
 
 ## Developing
 

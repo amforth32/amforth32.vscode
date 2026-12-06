@@ -888,6 +888,27 @@ function makeRvForthRegisterInlayProvider() {
 }
 
 function activate(context) {
+  const assignDefaultAssemblerLanguage = document => {
+    if (document.uri.scheme !== 'file' || document.languageId !== 'plaintext') return;
+    const filename = document.uri.fsPath;
+    const segments = filename.split(path.sep).filter(Boolean);
+    if (segments.includes('arm') || segments.includes('rv')) return;
+    if (!/\.(?:s|S|inc|K|k)$/.test(filename)) return;
+
+    const setting = vscode.workspace.getConfiguration('amforth32').get('defaultAssemblerLanguage', 'none');
+    const languageId = setting === 'arm' ? 'amforth-arm-asm' : setting === 'riscv' ? 'amforth-rv-asm' : undefined;
+    if (languageId) vscode.languages.setTextDocumentLanguage(document, languageId);
+  };
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument(assignDefaultAssemblerLanguage),
+    vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('amforth32.defaultAssemblerLanguage')) {
+        vscode.workspace.textDocuments.forEach(assignDefaultAssemblerLanguage);
+      }
+    })
+  );
+  vscode.workspace.textDocuments.forEach(assignDefaultAssemblerLanguage);
+
   const symbolProvider = makeSymbolProvider(context);
   const forthProvider = makeForthProvider(context, symbolProvider);
   const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM', symbolProvider);
