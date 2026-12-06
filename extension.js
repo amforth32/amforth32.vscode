@@ -395,11 +395,138 @@ function makeForthProvider(context) {
   };
 }
 
+const armConditions = ['eq', 'ne', 'cs', 'hs', 'cc', 'lo', 'mi', 'pl', 'vs', 'vc', 'hi', 'ls', 'ge', 'lt', 'gt', 'le'];
+const armRegisters = [
+  ...Array.from({ length: 16 }, (_, index) => [`r${index}`, `General-purpose register R${index}.`]),
+  ['sp', 'Stack pointer (R13).'], ['lr', 'Link register (R14).'], ['pc', 'Program counter (R15).'],
+  ['ip', 'Intra-procedure-call scratch register (R12).'], ['fp', 'Frame pointer alias.'],
+  ['sl', 'Stack limit register alias (R10).'], ['sb', 'Static base register alias (R9).'],
+  ...['apsr', 'ipsr', 'epsr', 'xpsr', 'msp', 'psp', 'primask', 'basepri', 'faultmask', 'control']
+    .map(name => [name, 'Cortex-M special-purpose register.'])
+];
+const rvRegisters = [
+  ['zero', 'Hardwired zero (x0).'], ['ra', 'Return address (x1).'], ['sp', 'Stack pointer (x2).'],
+  ['gp', 'Global pointer (x3).'], ['tp', 'Thread pointer (x4).'],
+  ...Array.from({ length: 7 }, (_, index) => [`t${index}`, `Temporary register x${[5, 6, 7, 28, 29, 30, 31][index]}.`]),
+  ...Array.from({ length: 12 }, (_, index) => [`s${index}`, `Saved register x${[8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27][index]}.`]),
+  ...Array.from({ length: 8 }, (_, index) => [`a${index}`, `Argument/return register x${10 + index}.`]),
+  ['fp', 'Frame pointer alias for s0 (x8).'],
+  ...Array.from({ length: 32 }, (_, index) => [`x${index}`, `Integer register x${index}.`])
+];
+const assemblyDirectives = {
+  ARM: ['.align', '.ascii', '.asciz', '.balign', '.bss', '.byte', '.cpu', '.data', '.end', '.equ', '.extern', '.global', '.globl', '.hword', '.include', '.ltorg', '.macro', '.section', '.set', '.size', '.space', '.string', '.text', '.thumb', '.thumb_func', '.type', '.word'],
+  'RISC-V': ['.2byte', '.4byte', '.8byte', '.align', '.ascii', '.asciz', '.attribute', '.balign', '.bss', '.byte', '.comm', '.data', '.double', '.dword', '.equ', '.float', '.globl', '.half', '.include', '.insn', '.long', '.macro', '.option', '.p2align', '.quad', '.section', '.set', '.size', '.space', '.string', '.text', '.type', '.word', '.zero']
+};
+
+function getAssemblyInstructionNames(table, architecture) {
+  const names = new Set(Object.keys(table).filter(name => name !== 'm'));
+  if (architecture === 'ARM') {
+    for (const suffix of armConditions) names.add(`b${suffix}`);
+    for (const mode of ['ia', 'ib', 'da', 'db']) {
+      names.add(`ldm${mode}`);
+      names.add(`stm${mode}`);
+    }
+    for (const base of ['adc', 'add', 'and', 'asr', 'bic', 'eor', 'lsl', 'lsr', 'mov', 'mvn', 'orr', 'ror', 'rsb', 'sbc', 'sub']) {
+      names.add(`${base}s`);
+    }
+    for (const length of [1, 2, 3]) {
+      for (const mask of Array.from({ length: 2 ** length }, (_, value) => value.toString(2).padStart(length, '0').replace(/0/g, 't').replace(/1/g, 'e'))) {
+        names.add(`it${mask}`);
+      }
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+function getAssemblyInstructionInfo(table, architecture, mnemonic) {
+  if (table[mnemonic]) return table[mnemonic];
+  if (architecture !== 'ARM') return undefined;
+  if (/^b(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$/.test(mnemonic)) return table.b;
+  const multiple = mnemonic.match(/^(ldm|stm)(?:ia|ib|da|db)$/);
+  if (multiple) return table[multiple[1]];
+  const it = mnemonic.match(/^it[te]{1,3}$/);
+  if (it) return table.it;
+  const flagVariant = mnemonic.match(/^(.+)s$/);
+  return flagVariant ? table[flagVariant[1]] : undefined;
+}
+
+function makeAssemblyCompletionProvider(table, architecture) {
+  const instructions = getAssemblyInstructionNames(table, architecture);
+  const registers = architecture === 'ARM' ? armRegisters : rvRegisters;
+  const directives = assemblyDirectives[architecture];
+  const branchOps = architecture === 'ARM'
+    ? new Set(['b', 'bl', 'blx', 'cbz', 'cbnz', ...armConditions.map(suffix => `b${suffix}`)])
+    : new Set(['j', 'jal', 'call', 'tail', 'jump', 'beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu', 'beqz', 'bnez', 'blez', 'bgez', 'bltz', 'bgtz', 'ble', 'bgt', 'bleu', 'bgtu']);
+
+  return {
+    provideCompletionItems(document, position) {
+      const line = document.lineAt(position.line).text;
+      const beforeCursor = line.slice(0, position.character);
+      if (/^\s*(?:#|\/\/|@|;)/.test(beforeCursor)) return [];
+      const currentWord = beforeCursor.match(/[A-Za-z_.$][\w.$]*$/);
+      const prefix = currentWord ? currentWord[0] : '';
+      const replaceRange = currentWord
+        ? new vscode.Range(position.line, position.character - prefix.length, position.line, position.character)
+        : new vscode.Range(position, position);
+      const trimmed = beforeCursor.trimStart();
+      const firstToken = trimmed.match(/^([A-Za-z_.][\w.]*)/);
+      const mnemonic = firstToken ? firstToken[1].toLowerCase() : '';
+      const hasOperandArea = !!firstToken && /^\s/.test(trimmed.slice(firstToken[0].length));
+
+      if (hasOperandArea && prefix.startsWith('.')) return [];
+
+      const items = [];
+      const add = (label, kind, detail, documentation) => {
+        if (!label.toLowerCase().startsWith(prefix.toLowerCase())) return;
+        const item = new vscode.CompletionItem(label, kind);
+        item.filterText = label;
+        item.range = replaceRange;
+        if (detail) item.detail = detail;
+        if (documentation) item.documentation = documentation;
+        items.push(item);
+      };
+
+      if (hasOperandArea) {
+        const commaCount = (trimmed.match(/,/g) || []).length;
+        const isBranchTarget = branchOps.has(mnemonic) && (
+          (architecture === 'ARM' && ['b', 'bl'].includes(mnemonic) && commaCount === 0) ||
+          (architecture === 'ARM' && ['cbz', 'cbnz'].includes(mnemonic) && commaCount >= 1) ||
+          (architecture === 'RISC-V' && ['j', 'tail'].includes(mnemonic) && commaCount === 0) ||
+          (architecture === 'RISC-V' && ['jal', 'call'].includes(mnemonic) && commaCount <= 1) ||
+          (architecture === 'RISC-V' && mnemonic === 'jump' && commaCount === 0) ||
+          (architecture === 'RISC-V' && ['beqz', 'bnez', 'blez', 'bgez', 'bltz', 'bgtz'].includes(mnemonic) && commaCount >= 1) ||
+          (architecture === 'RISC-V' && ['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu', 'ble', 'bgt', 'bleu', 'bgtu'].includes(mnemonic) && commaCount >= 2)
+        );
+        if (isBranchTarget) {
+          const labels = new Set();
+          for (const match of document.getText().matchAll(/^\s*([A-Za-z_.$][\w.$]*):/gm)) labels.add(match[1]);
+          for (const label of labels) add(label, vscode.CompletionItemKind.Reference, 'Label');
+        } else {
+          for (const [name, description] of registers) add(name, vscode.CompletionItemKind.Variable, 'Register', description);
+        }
+        return items;
+      }
+
+      for (const name of instructions) {
+        const info = getAssemblyInstructionInfo(table, architecture, name);
+        const details = instructionDetails(name, architecture);
+        add(name, vscode.CompletionItemKind.Function, details?.format || '', info?.[1] || info?.[0] || 'Assembly instruction.');
+      }
+      for (const directive of directives) add(directive, vscode.CompletionItemKind.Keyword, 'Assembler directive');
+      return items;
+    }
+  };
+}
+
 function activate(context) {
   const forthProvider = makeForthProvider(context);
+  const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM');
+  const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V');
   context.subscriptions.push(
     vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM')),
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V')),
+    vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, '.'),
+    vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, '.'),
     vscode.languages.registerHoverProvider('amforth-forth', forthProvider),
     vscode.languages.registerCompletionItemProvider(
       'amforth-forth',
