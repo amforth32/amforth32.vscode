@@ -1,6 +1,8 @@
 const vscode = require('vscode');
 const path = require('path');
 
+// Static help data feeds hover and completion providers; grammar-based syntax
+// highlighting lives separately under syntaxes/.
 const arm = {
   adc: ['Add with carry', 'Adds the operand and carry flag to the destination. Updates condition flags when the S suffix is present.'],
   add: ['Add', 'Adds the operands and writes the result to the destination register.'],
@@ -200,6 +202,8 @@ const armForthRegisterHovers = makeForthRegisterHoverMap(armForthRegisters);
 const rvForthRegisterHovers = makeForthRegisterHoverMap(rvForthRegisters);
 
 function makeProvider(table, architecture, forthRegisters = {}, directives = {}) {
+  // Assembly hover resolution is ordered: directives, Forth register aliases,
+  // then architecture instructions (including ARM suffix variants).
   return {
     provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /\.?[A-Za-z0-9_][A-Za-z0-9_.]*/);
@@ -385,6 +389,8 @@ function parseAmforthSymbols(contents) {
 }
 
 function makeSymbolProvider(context) {
+  // Resolve generated symbols relative to each source file, so nested firmware
+  // trees can use their nearest build/amforth.sym independently.
   const symGlob = '**/build/amforth.sym';
   const cachedSymbols = new Map();
   const loading = new Map();
@@ -449,6 +455,8 @@ function makeSymbolProvider(context) {
 }
 
 function makeForthProvider(context, symbolProvider) {
+  // Forth dictionary entries come from workspace TOCs rather than a bundled
+  // dictionary; one merged, invalidatable cache serves hover and completion.
   const tocGlob = '**/[aA][mM][fF][oO][rR][tT][hH].[tT][oO][cC]';
   let cachedWords;
   let loading;
@@ -670,6 +678,8 @@ function getAssemblyInstructionInfo(table, architecture, mnemonic) {
 }
 
 function makeAssemblyCompletionProvider(table, architecture, symbolProvider) {
+  // The mnemonic position offers instructions/directives. Once operands begin,
+  // offer registers or branch labels/symbols based on the mnemonic and commas.
   const instructions = getAssemblyInstructionNames(table, architecture);
   const registers = architecture === 'ARM' ? armRegisters : rvRegisters;
   const directives = assemblyDirectives[architecture];
@@ -757,6 +767,8 @@ function makeAssemblyCompletionProvider(table, architecture, symbolProvider) {
 }
 
 function makeMacroProvider(context, architecture) {
+  // Workspace macros power completion, hover, and semantic highlighting. Keep
+  // architecture-specific files out of the other architecture's macro set.
   const glob = '**/macros.inc';
   let cache;
   let pending;
@@ -854,6 +866,8 @@ function makeMacroProvider(context, architecture) {
 }
 
 function makeRvForthRegisterInlayProvider() {
+  // Native RISC-V registers also used by the Forth engine are annotated with
+  // their Forth aliases; mask comments and literals before searching the text.
   const aliasesByNativeRegister = {};
   for (const [alias, mappedRegisters] of Object.entries(rvForthRegisters)) {
     const nativeRegisters = mappedRegisters.match(/\b(?:s\d+|x\d+)\b/g) || [];
@@ -888,6 +902,8 @@ function makeRvForthRegisterInlayProvider() {
 }
 
 function activate(context) {
+  // File associations are configurable because many assembler files use generic
+  // extensions. arm/ and rv/ path segments take precedence over the fallback.
   const assignDefaultAssemblerLanguage = document => {
     if (document.uri.scheme !== 'file') return;
     const filename = document.uri.fsPath;
@@ -934,6 +950,8 @@ function activate(context) {
   );
   vscode.workspace.textDocuments.forEach(assignDefaultAssemblerLanguage);
 
+  // Share workspace-backed symbol and dictionary providers across language
+  // features, then register architecture-specific completion/help layers.
   const symbolProvider = makeSymbolProvider(context);
   const forthProvider = makeForthProvider(context, symbolProvider);
   const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM', symbolProvider);

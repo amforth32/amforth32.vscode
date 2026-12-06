@@ -11,9 +11,9 @@
   "main": "./extension.js",
   "contributes": {
     "languages": [
-      { "id": "amforth-arm-asm", "aliases": ["AmForth ARM Assembly", "amforth-arm-asm"], "configuration": "./languages/arm.configuration.json" },
-      { "id": "amforth-rv-asm", "aliases": ["AmForth RISC-V Assembly", "amforth-rv-asm"], "configuration": "./languages/riscv.configuration.json" },
-      { "id": "amforth-forth", "aliases": ["AmForth Forth", "Forth", "amforth-forth"], "configuration": "./languages/forth.configuration.json" }
+      { "id": "amforth-arm-asm", "aliases": ["ARM Cortex-M", "amforth-arm-asm"], "configuration": "./languages/arm.configuration.json" },
+      { "id": "amforth-rv-asm", "aliases": ["RISC-V", "amforth-rv-asm"], "configuration": "./languages/riscv.configuration.json" },
+      { "id": "amforth-forth", "aliases": ["Forth", "amforth-forth"], "configuration": "./languages/forth.configuration.json" }
     ],
     "grammars": [
       { "language": "amforth-arm-asm", "scopeName": "source.amforth.arm", "path": "./syntaxes/arm.tmLanguage.json" },
