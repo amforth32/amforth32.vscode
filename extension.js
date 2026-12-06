@@ -165,12 +165,56 @@ const rv = {
   bgtu: ['Branch if greater than, unsigned', 'Assembler alias for `bltu rt, rs, label`, with operands reversed.']
 };
 
-function makeProvider(table, architecture) {
+const forthRegisterRoles = {
+  FW: 'Forth working register, current execution token or PFA pointer.',
+  FIP: 'Forth instruction pointer, next word to be executed.',
+  TOS: 'Top-of-stack value for the data stack.',
+  DSP: 'Data stack pointer.',
+  RSP: 'Return stack pointer.',
+  UP: 'User-area pointer for the current task.',
+  DBG: 'Debugger action register (if WANT_DEBUGGER).'
+};
+const armForthRegisters = {
+  FW: 'r9', FIP: 'r10', TOS: 'r7', DSP: 'r8', RSP: 'sp', UP: 'r11', DBG: 'r6', DEBUG: 'r6'
+};
+const rvForthRegisters = {
+  FW: 's1 (x9)', FIP: 's2 (x18)', TOS: 's3 (x19)', DSP: 's4 (x20)',
+  RSP: 's5 (x21)', UP: 's6 (x22)', DBG: 's7 (x23)', DEBUG: 's7 (x23)'
+};
+
+function makeForthRegisterHoverMap(mapping) {
+  const hovers = {};
+  for (const [name, native] of Object.entries(mapping)) {
+    const role = forthRegisterRoles[name === 'DEBUG' ? 'DBG' : name];
+    hovers[name.toLowerCase()] = { name, native, role, isAlias: true };
+    const nativeRegisters = native.match(/\b(?:r\d+|s\d+|x\d+|sp)\b/g) || [];
+    for (const register of nativeRegisters) {
+      const key = register.toLowerCase();
+      if (!hovers[key]) hovers[key] = { name, native, role, isAlias: false };
+    }
+  }
+  return hovers;
+}
+const armForthRegisterHovers = makeForthRegisterHoverMap(armForthRegisters);
+const rvForthRegisterHovers = makeForthRegisterHoverMap(rvForthRegisters);
+
+function makeProvider(table, architecture, forthRegisters = {}) {
   return {
     provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /[A-Za-z][A-Za-z0-9.]*/);
       if (!range) return;
       const token = document.getText(range).toLowerCase().replace(/\./g, '');
+      const forthRegister = forthRegisters[token];
+      if (forthRegister) {
+        const markdown = new vscode.MarkdownString();
+        if (forthRegister.isAlias) {
+          markdown.appendMarkdown(`**${forthRegister.name}** · AmForth ${architecture} register\n\nMaps to \`${forthRegister.native}\`.\n\n${forthRegister.role}`);
+        } else {
+          markdown.appendMarkdown(`**${token.toUpperCase()}** · AmForth ${architecture} register\n\nForth alias: \`${forthRegister.name}\`\n\n${forthRegister.role}`);
+        }
+        markdown.isTrusted = false;
+        return new vscode.Hover(markdown, range);
+      }
       let info = table[token];
       if (architecture === 'ARM' && !info) {
         const branch = token.match(/^b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$/);
@@ -401,6 +445,7 @@ const armRegisters = [
   ['sp', 'Stack pointer (R13).'], ['lr', 'Link register (R14).'], ['pc', 'Program counter (R15).'],
   ['ip', 'Intra-procedure-call scratch register (R12).'], ['fp', 'Frame pointer alias.'],
   ['sl', 'Stack limit register alias (R10).'], ['sb', 'Static base register alias (R9).'],
+  ...Object.entries(armForthRegisters).map(([name, native]) => [name, forthRegisterRoles[name === 'DEBUG' ? 'DBG' : name], native]),
   ...['apsr', 'ipsr', 'epsr', 'xpsr', 'msp', 'psp', 'primask', 'basepri', 'faultmask', 'control']
     .map(name => [name, 'Cortex-M special-purpose register.'])
 ];
@@ -411,6 +456,7 @@ const rvRegisters = [
   ...Array.from({ length: 12 }, (_, index) => [`s${index}`, `Saved register x${[8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27][index]}.`]),
   ...Array.from({ length: 8 }, (_, index) => [`a${index}`, `Argument/return register x${10 + index}.`]),
   ['fp', 'Frame pointer alias for s0 (x8).'],
+  ...Object.entries(rvForthRegisters).map(([name, native]) => [name, forthRegisterRoles[name === 'DEBUG' ? 'DBG' : name], native]),
   ...Array.from({ length: 32 }, (_, index) => [`x${index}`, `Integer register x${index}.`])
 ];
 const assemblyDirectives = {
@@ -476,11 +522,12 @@ function makeAssemblyCompletionProvider(table, architecture) {
       if (hasOperandArea && prefix.startsWith('.')) return [];
 
       const items = [];
-      const add = (label, kind, detail, documentation) => {
+      const add = (label, kind, detail, documentation, insertText) => {
         if (!label.toLowerCase().startsWith(prefix.toLowerCase())) return;
         const item = new vscode.CompletionItem(label, kind);
         item.filterText = label;
         item.range = replaceRange;
+        if (insertText) item.insertText = insertText;
         if (detail) item.detail = detail;
         if (documentation) item.documentation = documentation;
         items.push(item);
@@ -502,7 +549,10 @@ function makeAssemblyCompletionProvider(table, architecture) {
           for (const match of document.getText().matchAll(/^\s*([A-Za-z_.$][\w.$]*):/gm)) labels.add(match[1]);
           for (const label of labels) add(label, vscode.CompletionItemKind.Reference, 'Label');
         } else {
-          for (const [name, description] of registers) add(name, vscode.CompletionItemKind.Variable, 'Register', description);
+          for (const [name, description, native] of registers) {
+            const registerText = architecture === 'RISC-V' && native ? native.split(' ')[0] : undefined;
+            add(name, vscode.CompletionItemKind.Variable, native ? `AmForth register → ${native}` : 'Register', description, registerText);
+          }
         }
         return items;
       }
@@ -523,8 +573,8 @@ function activate(context) {
   const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM');
   const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V');
   context.subscriptions.push(
-    vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM')),
-    vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V')),
+    vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM', armForthRegisterHovers)),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V', rvForthRegisterHovers)),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, '.'),
     vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, '.'),
     vscode.languages.registerHoverProvider('amforth-forth', forthProvider),
