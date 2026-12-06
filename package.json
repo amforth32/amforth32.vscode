@@ -13,7 +13,7 @@
     "languages": [
       { "id": "amforth-arm-asm", "aliases": ["AmForth ARM Assembly", "amforth-arm-asm"], "configuration": "./languages/arm.configuration.json" },
       { "id": "amforth-rv-asm", "aliases": ["AmForth RISC-V Assembly", "amforth-rv-asm"], "configuration": "./languages/riscv.configuration.json" },
-      { "id": "amforth-forth", "aliases": ["AmForth Forth", "Forth", "amforth-forth"], "extensions": [".f", ".fr", ".frt", ".fth", ".4th", ".forth"], "configuration": "./languages/forth.configuration.json" }
+      { "id": "amforth-forth", "aliases": ["AmForth Forth", "Forth", "amforth-forth"], "configuration": "./languages/forth.configuration.json" }
     ],
     "grammars": [
       { "language": "amforth-arm-asm", "scopeName": "source.amforth.arm", "path": "./syntaxes/arm.tmLanguage.json" },
@@ -36,22 +36,6 @@
           { "scope": "source.amforth.forth constant.numeric.forth", "settings": { "foreground": "#b5cea8" } },
           { "scope": "source.amforth.forth comment", "settings": { "foreground": "#6a9955", "fontStyle": "italic" } }
         ]
-      },
-      "files.associations": {
-        "**/arm/**/*.s": "amforth-arm-asm",
-        "**/arm/**/*.S": "amforth-arm-asm",
-        "**/arm/**/*.inc": "amforth-arm-asm",
-        "**/rv/**/*.s": "amforth-rv-asm",
-        "**/rv/**/*.S": "amforth-rv-asm",
-        "**/rv/**/*.inc": "amforth-rv-asm",
-        "**/rv/**/*.K": "amforth-rv-asm",
-        "**/rv/**/*.k": "amforth-rv-asm",
-        "**/*.f": "amforth-forth",
-        "**/*.fr": "amforth-forth",
-        "**/*.frt": "amforth-forth",
-        "**/*.fth": "amforth-forth",
-        "**/*.4th": "amforth-forth",
-        "**/*.forth": "amforth-forth"
       }
     },
     "configuration": {
@@ -61,14 +45,20 @@
           "type": "string",
           "enum": ["none", "arm", "riscv"],
           "enumDescriptions": ["Do not assign a language automatically.", "Use AmForth ARM Assembly.", "Use AmForth RISC-V Assembly."],
-          "default": "none",
-          "description": "Default language for .s, .S, .inc, .K, and .k assembler files outside arm/ and rv/ directories."
+          "default": "arm",
+          "description": "Default language for files with configured assembler extensions outside arm/ and rv/ directories. Files under arm/ and rv/ always use their directory's language."
         },
         "amforth32.defaultAssemblerExtensions": {
           "type": "array",
           "items": { "type": "string" },
           "default": [".s", ".S", ".inc", ".K", ".k"],
           "description": "File extensions eligible for the default assembler language. Include the leading dot; matching is case-sensitive."
+        },
+        "amforth32.forthFileExtensions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [".f", ".fr", ".frt", ".fth", ".4th", ".forth"],
+          "description": "File extensions assigned to AmForth Forth. Include the leading dot; matching is case-sensitive."
         }
       }
     }

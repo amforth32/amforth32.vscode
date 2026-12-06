@@ -4,7 +4,7 @@ VS Code extension for Forth and GNU-style assembly used by amforth32 repository.
 
 - ARM source under `arm/` is assigned **AmForth ARM Assembly** and highlights Cortex-M3 Thumb/Thumb-2 instructions.
 - RISC-V source under `rv/` is assigned **AmForth RISC-V Assembly** and highlights RV32I, common RV32M/Zicsr instructions, registers, directives, numbers, labels and comments.
-- Forth files (`.f`, `.fr`, `.frt`, `.fth`, `.4th`, `.forth`) get highlighting for definitions, control words, common core words, strings, numbers and comments.
+- Files with extensions in `amforth32.forthFileExtensions` get Forth highlighting for definitions, control words, common core words, strings, numbers and comments.
 - Forth word completions are loaded from workspace `amforth.TOC` files; suggestions include the word's stack effect and description.
 - ARM and RISC-V assembly completion suggests supported instructions, assembler directives with syntax and descriptions, registers in operand positions, and labels for branch targets. Hovering over a listed directive shows the same syntax and help.
 - AmForth VM register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, `DBG`) show their architecture-specific mapping in hover and operand completions; RISC-V completion inserts the native register name. The Forth register mapping is also displayed as an inlay next to the native register in the RISC-V sources.
@@ -13,7 +13,7 @@ VS Code extension for Forth and GNU-style assembly used by amforth32 repository.
 - Hover a Forth word to see its stack-effect signature and description from `amforth.TOC` files in the workspace.
 - Hover an assembly instruction for its description, instruction format and addressing modes.
 
-The architecture is selected from the source tree path. The contributed file associations apply to `.s`, `.S`, and `.inc`; RISC-V `.K`/`.k` files are also associated. To assign a language automatically to assembler files outside `arm/` and `rv/`, set `amforth32.defaultAssemblerLanguage` to `arm` or `riscv` in Settings. It defaults to `none`. `amforth32.defaultAssemblerExtensions` controls the eligible extensions; it defaults to `[".s", ".S", ".inc", ".K", ".k"]`. Include the leading dot, and note that matching is case-sensitive. Automatic assignment only applies to files currently in Plain Text.
+The extension assigns an assembler language to files whose extensions are listed in `amforth32.defaultAssemblerExtensions`, based on their path: files under an `arm/` directory use ARM, and files under an `rv/` directory use RISC-V. For matching files outside those directories, `amforth32.defaultAssemblerLanguage` selects `arm` or `riscv` (default: `arm`). The assembler extension list defaults to `[".s", ".S", ".inc", ".K", ".k"]`. `amforth32.forthFileExtensions` controls which files use AmForth Forth and defaults to `[".f", ".fr", ".frt", ".fth", ".4th", ".forth"]`. Include the leading dot in both lists; matching is case-sensitive.
 
 ## Developing
 

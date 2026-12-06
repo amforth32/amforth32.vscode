@@ -889,27 +889,45 @@ function makeRvForthRegisterInlayProvider() {
 
 function activate(context) {
   const assignDefaultAssemblerLanguage = document => {
-    if (document.uri.scheme !== 'file' || document.languageId !== 'plaintext') return;
+    if (document.uri.scheme !== 'file') return;
     const filename = document.uri.fsPath;
     const segments = filename.split(path.sep).filter(Boolean);
-    if (segments.includes('arm') || segments.includes('rv')) return;
-
     const configuration = vscode.workspace.getConfiguration('amforth32');
-    const extensions = configuration.get('defaultAssemblerExtensions', ['.s', '.S', '.inc', '.K', '.k']);
     const basename = path.basename(filename);
-    if (!Array.isArray(extensions) || !extensions.some(extension =>
+    const matchesConfiguredExtension = extensions => Array.isArray(extensions) && extensions.some(extension =>
       typeof extension === 'string' && extension.startsWith('.') && !extension.includes('/') && basename.endsWith(extension)
-    )) return;
+    );
+    const forthExtensions = configuration.get('forthFileExtensions', ['.f', '.fr', '.frt', '.fth', '.4th', '.forth']);
+    if (matchesConfiguredExtension(forthExtensions)) {
+      if (document.languageId !== 'amforth-forth') {
+        vscode.languages.setTextDocumentLanguage(document, 'amforth-forth');
+      }
+      return;
+    }
 
-    const setting = configuration.get('defaultAssemblerLanguage', 'none');
-    const languageId = setting === 'arm' ? 'amforth-arm-asm' : setting === 'riscv' ? 'amforth-rv-asm' : undefined;
-    if (languageId) vscode.languages.setTextDocumentLanguage(document, languageId);
+    const assemblerExtensions = configuration.get('defaultAssemblerExtensions', ['.s', '.S', '.inc', '.K', '.k']);
+    if (!matchesConfiguredExtension(assemblerExtensions)) return;
+
+    let architecture;
+    for (let index = segments.length - 2; index >= 0; index -= 1) {
+      if (segments[index] === 'arm' || segments[index] === 'rv') {
+        architecture = segments[index];
+        break;
+      }
+    }
+    const selected = architecture || configuration.get('defaultAssemblerLanguage', 'none');
+    const languageId = selected === 'arm' ? 'amforth-arm-asm' :
+      selected === 'rv' || selected === 'riscv' ? 'amforth-rv-asm' : undefined;
+    if (languageId && document.languageId !== languageId) {
+      vscode.languages.setTextDocumentLanguage(document, languageId);
+    }
   };
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument(assignDefaultAssemblerLanguage),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('amforth32.defaultAssemblerLanguage') ||
-          event.affectsConfiguration('amforth32.defaultAssemblerExtensions')) {
+          event.affectsConfiguration('amforth32.defaultAssemblerExtensions') ||
+          event.affectsConfiguration('amforth32.forthFileExtensions')) {
         vscode.workspace.textDocuments.forEach(assignDefaultAssemblerLanguage);
       }
     })
