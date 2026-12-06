@@ -568,6 +568,40 @@ function makeAssemblyCompletionProvider(table, architecture) {
   };
 }
 
+function makeRvForthRegisterInlayProvider() {
+  const aliasesByNativeRegister = {};
+  for (const [alias, mappedRegisters] of Object.entries(rvForthRegisters)) {
+    const nativeRegisters = mappedRegisters.match(/\b(?:s\d+|x\d+)\b/g) || [];
+    for (const register of nativeRegisters) {
+      const key = register.toLowerCase();
+      if (!aliasesByNativeRegister[key]) aliasesByNativeRegister[key] = alias === 'DEBUG' ? 'DBG' : alias;
+    }
+  }
+  const registerPattern = new RegExp(`\\b(?:${Object.keys(aliasesByNativeRegister).sort((a, b) => b.length - a.length).join('|')})\\b`, 'gi');
+  const blank = text => text.replace(/[^\r\n]/g, ' ');
+
+  return {
+    provideInlayHints(document, range) {
+      const source = document.getText();
+      const code = source
+        .replace(/\/\*[\s\S]*?\*\//g, blank)
+        .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, blank)
+        .replace(/(?:#|\/\/|;|@)[^\r\n]*/g, blank);
+      const hints = [];
+      for (const match of code.matchAll(registerPattern)) {
+        const position = document.positionAt(match.index + match[0].length);
+        if (position.line < range.start.line || position.line > range.end.line) continue;
+        const alias = aliasesByNativeRegister[match[0].toLowerCase()];
+        const hint = new vscode.InlayHint(position, `/${alias}`, vscode.InlayHintKind.Type);
+        hint.paddingLeft = true;
+        hint.tooltip = `AmForth Forth register ${alias}: ${forthRegisterRoles[alias]}`;
+        hints.push(hint);
+      }
+      return hints;
+    }
+  };
+}
+
 function activate(context) {
   const forthProvider = makeForthProvider(context);
   const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM');
@@ -577,6 +611,7 @@ function activate(context) {
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V', rvForthRegisterHovers)),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, '.'),
     vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, '.'),
+    vscode.languages.registerInlayHintsProvider('amforth-rv-asm', makeRvForthRegisterInlayProvider()),
     vscode.languages.registerHoverProvider('amforth-forth', forthProvider),
     vscode.languages.registerCompletionItemProvider(
       'amforth-forth',
