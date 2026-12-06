@@ -628,6 +628,103 @@ function makeAssemblyCompletionProvider(table, architecture) {
   };
 }
 
+function makeMacroProvider(context, architecture) {
+  const glob = '**/macros.inc';
+  let cache;
+  let pending;
+  const invalidate = () => { cache = undefined; pending = undefined; };
+  const watcher = vscode.workspace.createFileSystemWatcher(glob);
+  watcher.onDidCreate(invalidate);
+  watcher.onDidChange(invalidate);
+  watcher.onDidDelete(invalidate);
+  context.subscriptions.push(watcher);
+
+  async function getMacros() {
+    if (cache) return cache;
+    if (!pending) pending = (async () => {
+      const files = await vscode.workspace.findFiles(glob, '**/{.git,node_modules}/**');
+      const result = new Map();
+      for (const uri of files.sort((a, b) => a.fsPath.localeCompare(b.fsPath))) {
+        const path = uri.fsPath.replace(/\\/g, '/').toLowerCase();
+        if ((path.includes('/arm/') && architecture !== 'ARM') || (path.includes('/rv/') && architecture !== 'RISC-V')) continue;
+        try {
+          const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+          const lines = text.split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            const match = lines[i].match(/^\s*\.macro\s+([A-Za-z_.$][\w.$]*)(.*)$/i);
+            if (!match) continue;
+            const name = match[1];
+            const args = match[2].replace(/(?:\/\/|#|@|;)\s*.*$/, '').trim();
+            let description = lines[i].match(/(?:\/\/|#|@|;)\s*(.*)$/)?.[1]?.trim() || '';
+            if (!description) {
+              for (let j = i - 1; j >= 0 && j >= i - 3; j--) {
+                const comment = lines[j].match(/^\s*(?:\/\/|#|@|;)\s*(.*)$/);
+                if (comment && comment[1].trim()) { description = comment[1].trim(); break; }
+                if (lines[j].trim()) break;
+              }
+            }
+            const entry = { name, args, description, source: uri.fsPath };
+            const key = name.toLowerCase();
+            if (!result.has(key) || /\/core\/macros\.inc$/i.test(result.get(key).source)) result.set(key, entry);
+          }
+        } catch { /* A source file may disappear while the workspace is changing. */ }
+      }
+      cache = result;
+      return cache;
+    })().catch(error => { pending = undefined; throw error; });
+    return pending;
+  }
+
+  const legend = new vscode.SemanticTokensLegend(['function']);
+  function tokens(document, range) {
+    return getMacros().then(macros => {
+      const builder = new vscode.SemanticTokensBuilder(legend);
+      const source = document.getText(range);
+      const masked = source.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:#|\/\/|;|@)[^\r\n]*/g, match => match.replace(/[^\r\n]/g, ' '));
+      const names = [...macros.keys()].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+      if (!names) return builder.build();
+      const pattern = new RegExp(`\\b(?:${names})\\b`, 'gi');
+      for (const match of masked.matchAll(pattern)) {
+        const start = document.positionAt(document.offsetAt(range.start) + match.index);
+        const end = document.positionAt(document.offsetAt(start) + match[0].length);
+        builder.push(new vscode.Range(start, end), 'function');
+      }
+      return builder.build();
+    });
+  }
+
+  return {
+    provideHover: async (document, position) => {
+      const range = document.getWordRangeAtPosition(position, /[A-Za-z_.$][\w.$]*/);
+      if (!range) return;
+      const entry = (await getMacros()).get(document.getText(range).toLowerCase());
+      if (!entry) return;
+      const md = new vscode.MarkdownString(`**${entry.name}** · AmForth macro`);
+      md.appendCodeblock(`.macro ${entry.name}${entry.args ? ` ${entry.args}` : ''}`, architecture === 'ARM' ? 'arm' : 'riscv');
+      if (entry.description) md.appendMarkdown(entry.description);
+      md.isTrusted = false;
+      return new vscode.Hover(md, range);
+    },
+    provideCompletionItems: async (document, position) => {
+      const line = document.lineAt(position.line).text.slice(0, position.character);
+      if (/^\s*(?:#|\/\/|@|;)/.test(line)) return [];
+      const match = line.match(/[A-Za-z_.$][\w.$]*$/);
+      const prefix = match ? match[0] : '';
+      const range = match ? new vscode.Range(position.line, position.character - prefix.length, position.line, position.character) : new vscode.Range(position, position);
+      return [...(await getMacros()).values()].filter(entry => entry.name.toLowerCase().startsWith(prefix.toLowerCase())).map(entry => {
+        const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.Function);
+        item.range = range;
+        item.filterText = entry.name;
+        item.detail = `.macro ${entry.name}${entry.args ? ` ${entry.args}` : ''}`;
+        if (entry.description) item.documentation = entry.description;
+        return item;
+      });
+    },
+    provideDocumentSemanticTokens: document => tokens(document, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length))),
+    provideDocumentRangeSemanticTokens: (document, range) => tokens(document, range)
+  };
+}
+
 function makeRvForthRegisterInlayProvider() {
   const aliasesByNativeRegister = {};
   for (const [alias, mappedRegisters] of Object.entries(rvForthRegisters)) {
@@ -666,7 +763,15 @@ function activate(context) {
   const forthProvider = makeForthProvider(context);
   const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM');
   const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V');
+  const armMacros = makeMacroProvider(context, 'ARM');
+  const rvMacros = makeMacroProvider(context, 'RISC-V');
   context.subscriptions.push(
+    vscode.languages.registerHoverProvider('amforth-arm-asm', armMacros),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', rvMacros),
+    vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armMacros, ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'),
+    vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvMacros, ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'),
+    vscode.languages.registerDocumentSemanticTokensProvider('amforth-arm-asm', armMacros, new vscode.SemanticTokensLegend(['function'])),
+    vscode.languages.registerDocumentSemanticTokensProvider('amforth-rv-asm', rvMacros, new vscode.SemanticTokensLegend(['function'])),
     vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM', armForthRegisterHovers, assemblyDirectives.ARM)),
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V', rvForthRegisterHovers, assemblyDirectives['RISC-V'])),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, '.'),
