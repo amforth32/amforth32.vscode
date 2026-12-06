@@ -1,4 +1,5 @@
 const vscode = require('vscode');
+const path = require('path');
 
 const arm = {
   adc: ['Add with carry', 'Adds the operand and carry flag to the destination. Updates condition flags when the S suffix is present.'],
@@ -369,6 +370,84 @@ function parseForthToc(contents) {
   return words;
 }
 
+function parseAmforthSymbols(contents) {
+  const symbols = new Map();
+  for (const line of contents.split(/\r?\n/)) {
+    // GNU objdump --syms: address, flags, section, size, name.
+    const match = line.match(/^(0x)?([0-9a-f]+)\s+(\S+)\s+(\S+)\s+(0x)?([0-9a-f]+)\s+(\S+)$/i);
+    if (!match || match[7].startsWith('.')) continue;
+    const [, addressPrefix, addressValue, flags, section, sizePrefix, sizeValue, name] = match;
+    const address = `${addressPrefix || ''}${addressValue}`;
+    const size = `${sizePrefix || ''}${sizeValue}`;
+    symbols.set(name.toLowerCase(), { name, address, flags, section, size });
+  }
+  return symbols;
+}
+
+function makeSymbolProvider(context) {
+  const symGlob = '**/build/amforth.sym';
+  const cachedSymbols = new Map();
+  const loading = new Map();
+  const invalidate = uri => {
+    if (!uri) return;
+    cachedSymbols.delete(uri.fsPath);
+    loading.delete(uri.fsPath);
+  };
+  const watcher = vscode.workspace.createFileSystemWatcher(symGlob);
+  watcher.onDidCreate(invalidate);
+  watcher.onDidChange(invalidate);
+  watcher.onDidDelete(invalidate);
+  context.subscriptions.push(watcher);
+
+  async function findNearestSymbolsFile(document) {
+    if (!document.uri || document.uri.scheme !== 'file') return undefined;
+    let directory = path.dirname(document.uri.fsPath);
+    while (true) {
+      const candidate = vscode.Uri.file(path.join(directory, 'build', 'amforth.sym'));
+      try {
+        await vscode.workspace.fs.stat(candidate);
+        return candidate;
+      } catch { /* Keep walking toward the workspace root. */ }
+      const parent = path.dirname(directory);
+      if (parent === directory) return undefined;
+      directory = parent;
+    }
+  }
+
+  async function getSymbols(document) {
+    const uri = await findNearestSymbolsFile(document);
+    if (!uri) return new Map();
+    const key = uri.fsPath;
+    if (cachedSymbols.has(key)) return cachedSymbols.get(key);
+    if (!loading.has(key)) {
+      loading.set(key, vscode.workspace.fs.readFile(uri)
+        .then(bytes => {
+          const symbols = parseAmforthSymbols(Buffer.from(bytes).toString('utf8'));
+          cachedSymbols.set(key, symbols);
+          return symbols;
+        })
+        .catch(() => new Map())
+        .finally(() => loading.delete(key)));
+    }
+    return loading.get(key);
+  }
+
+  return {
+    async provideHover(document, position) {
+      const range = document.getWordRangeAtPosition(position, /[A-Za-z_.$][\w.$]*/);
+      if (!range) return;
+      const entry = (await getSymbols(document)).get(document.getText(range).toLowerCase());
+      if (!entry) return;
+      const markdown = new vscode.MarkdownString();
+      markdown.appendMarkdown(`**${entry.name}** · AmForth symbol`);
+      markdown.appendCodeblock(`Address: ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}\nSection: ${entry.section}\nSize: ${entry.size.startsWith('0x') ? entry.size : `0x${entry.size}`}\nFlags: ${entry.flags}`, 'text');
+      markdown.isTrusted = false;
+      return new vscode.Hover(markdown, range);
+    },
+    getSymbols
+  };
+}
+
 function makeForthProvider(context) {
   const tocGlob = '**/[aA][mM][fF][oO][rR][tT][hH].[tT][oO][cC]';
   let cachedWords;
@@ -554,7 +633,7 @@ function getAssemblyInstructionInfo(table, architecture, mnemonic) {
   return flagVariant ? table[flagVariant[1]] : undefined;
 }
 
-function makeAssemblyCompletionProvider(table, architecture) {
+function makeAssemblyCompletionProvider(table, architecture, symbolProvider) {
   const instructions = getAssemblyInstructionNames(table, architecture);
   const registers = architecture === 'ARM' ? armRegisters : rvRegisters;
   const directives = assemblyDirectives[architecture];
@@ -563,7 +642,7 @@ function makeAssemblyCompletionProvider(table, architecture) {
     : new Set(['j', 'jal', 'call', 'tail', 'jump', 'beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu', 'beqz', 'bnez', 'blez', 'bgez', 'bltz', 'bgtz', 'ble', 'bgt', 'bleu', 'bgtu']);
 
   return {
-    provideCompletionItems(document, position) {
+    async provideCompletionItems(document, position) {
       const line = document.lineAt(position.line).text;
       const beforeCursor = line.slice(0, position.character);
       if (/^\s*(?:#|\/\/|@|;)/.test(beforeCursor)) return [];
@@ -590,6 +669,17 @@ function makeAssemblyCompletionProvider(table, architecture) {
         if (documentation) item.documentation = documentation;
         items.push(item);
       };
+      const addSymbol = entry => {
+        const name = entry.name.toLowerCase();
+        const prefixLower = prefix.toLowerCase();
+        if (!name.startsWith(prefixLower) && !(name.startsWith('xt_') && name.slice(3).startsWith(prefixLower))) return;
+        const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.Constant);
+        item.filterText = `${entry.name} ${entry.name.replace(/^XT_/i, '')}`;
+        item.range = replaceRange;
+        item.detail = `${entry.section} · ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}`;
+        item.documentation = 'AmForth symbol';
+        items.push(item);
+      };
 
       if (hasOperandArea) {
         const commaCount = (trimmed.match(/,/g) || []).length;
@@ -606,11 +696,13 @@ function makeAssemblyCompletionProvider(table, architecture) {
           const labels = new Set();
           for (const match of document.getText().matchAll(/^\s*([A-Za-z_.$][\w.$]*):/gm)) labels.add(match[1]);
           for (const label of labels) add(label, vscode.CompletionItemKind.Reference, 'Label');
+          for (const entry of (await symbolProvider.getSymbols(document)).values()) addSymbol(entry);
         } else {
           for (const [name, description, native] of registers) {
             const registerText = architecture === 'RISC-V' && native ? native.split(' ')[0] : undefined;
             add(name, vscode.CompletionItemKind.Variable, native ? `AmForth register → ${native}` : 'Register', description, registerText);
           }
+          for (const entry of (await symbolProvider.getSymbols(document)).values()) addSymbol(entry);
         }
         return items;
       }
@@ -761,8 +853,9 @@ function makeRvForthRegisterInlayProvider() {
 
 function activate(context) {
   const forthProvider = makeForthProvider(context);
-  const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM');
-  const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V');
+  const symbolProvider = makeSymbolProvider(context);
+  const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM', symbolProvider);
+  const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V', symbolProvider);
   const armMacros = makeMacroProvider(context, 'ARM');
   const rvMacros = makeMacroProvider(context, 'RISC-V');
   context.subscriptions.push(
@@ -774,6 +867,10 @@ function activate(context) {
     vscode.languages.registerDocumentSemanticTokensProvider('amforth-rv-asm', rvMacros, new vscode.SemanticTokensLegend(['function'])),
     vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM', armForthRegisterHovers, assemblyDirectives.ARM)),
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V', rvForthRegisterHovers, assemblyDirectives['RISC-V'])),
+    vscode.languages.registerHoverProvider('amforth-arm-asm', symbolProvider),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', symbolProvider),
+    vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'),
+    vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, '.'),
     vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, '.'),
     vscode.languages.registerInlayHintsProvider('amforth-rv-asm', makeRvForthRegisterInlayProvider()),
