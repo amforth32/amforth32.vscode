@@ -6,7 +6,7 @@ VS Code extension for Forth and GNU-style assembly used by amforth32 repository.
 - RISC-V source under `rv/` is assigned **AmForth RISC-V Assembly** and highlights RV32I, common RV32M/Zicsr instructions, registers, directives, numbers, labels and comments.
 - Forth files (`.f`, `.fr`, `.frt`, `.fth`, `.4th`, `.forth`) get highlighting for definitions, control words, common core words, strings, numbers and comments.
 - Forth word completions are loaded from workspace `amforth.TOC` files; suggestions include the word's stack effect and description.
-- ARM and RISC-V assembly completion suggests supported instructions, assembler directives, registers in operand positions, and labels for branch targets.
+- ARM and RISC-V assembly completion suggests supported instructions, assembler directives with syntax and descriptions, registers in operand positions, and labels for branch targets. Hovering over a listed directive shows the same syntax and help.
 - AmForth VM register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, `DBG`) show their architecture-specific mapping in hover and operand completions; RISC-V completion inserts the native register name. The Forth register mapping is also displayed as an inlay next to the native register in the RISC-V sources.
 - Hover a Forth word to see its stack-effect signature and description from `amforth.TOC` files in the workspace.
 - Hover an assembly instruction for its description, instruction format and addressing modes.

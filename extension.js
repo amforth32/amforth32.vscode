@@ -198,12 +198,21 @@ function makeForthRegisterHoverMap(mapping) {
 const armForthRegisterHovers = makeForthRegisterHoverMap(armForthRegisters);
 const rvForthRegisterHovers = makeForthRegisterHoverMap(rvForthRegisters);
 
-function makeProvider(table, architecture, forthRegisters = {}) {
+function makeProvider(table, architecture, forthRegisters = {}, directives = {}) {
   return {
     provideHover(document, position) {
-      const range = document.getWordRangeAtPosition(position, /[A-Za-z][A-Za-z0-9.]*/);
+      const range = document.getWordRangeAtPosition(position, /\.?[A-Za-z0-9_][A-Za-z0-9_.]*/);
       if (!range) return;
-      const token = document.getText(range).toLowerCase().replace(/\./g, '');
+      const rawToken = document.getText(range).toLowerCase();
+      const directive = directives[rawToken];
+      if (directive) {
+        const [format, description] = directive;
+        const markdown = new vscode.MarkdownString();
+        markdown.appendMarkdown(`**${rawToken}** · ${architecture} assembler directive\n\n\`${format}\`\n\n${description}`);
+        markdown.isTrusted = false;
+        return new vscode.Hover(markdown, range);
+      }
+      const token = rawToken.replace(/\./g, '');
       const forthRegister = forthRegisters[token];
       if (forthRegister) {
         const markdown = new vscode.MarkdownString();
@@ -459,9 +468,58 @@ const rvRegisters = [
   ...Object.entries(rvForthRegisters).map(([name, native]) => [name, forthRegisterRoles[name === 'DEBUG' ? 'DBG' : name], native]),
   ...Array.from({ length: 32 }, (_, index) => [`x${index}`, `Integer register x${index}.`])
 ];
+const commonAssemblyDirectives = {
+  '.align': ['.align alignment[, fill[, max]]', 'Pad the current section to an alignment boundary; `.align` semantics can vary by target.'],
+  '.ascii': ['.ascii "string"[, "string"...]', 'Emit string bytes without adding a terminating NUL.'],
+  '.asciz': ['.asciz "string"[, "string"...]', 'Emit NUL-terminated strings.'],
+  '.balign': ['.balign bytes[, fill[, max]]', 'Align the location counter to a byte boundary, with optional fill and maximum skip.'],
+  '.bss': ['.bss', 'Switch to the BSS section for zero-initialized data.'],
+  '.byte': ['.byte expression[, expression...]', 'Emit one byte for each expression.'],
+  '.data': ['.data', 'Switch to the data section.'],
+  '.equ': ['.equ symbol, expression', 'Define a symbol as an absolute expression (global).'],
+  '.eqv': ['.eqv symbol, expression', 'Define a symbol as an absolute expression (local to the file).'],
+  '.extern': ['.extern symbol[, symbol...]', 'Declare symbols that are defined in another object file.'],
+  '.global': ['.global symbol[, symbol...]', 'Make symbols visible to the linker.'],
+  '.globl': ['.globl symbol[, symbol...]', 'Alias for `.global`; make symbols visible to the linker.'],
+  '.include': ['.include "filename"', 'Insert another assembly source file at this location.'],
+  '.macro': ['.macro name [parameters...]', 'Begin a macro definition; terminate its body with `.endm`.'],
+  '.section': ['.section name[, "flags"[, @type]]', 'Switch to or create a named section.'],
+  '.set': ['.set symbol, expression', 'Set a symbol to an expression; it may be reassigned.'],
+  '.size': ['.size symbol, expression', 'Set the size recorded for a symbol.'],
+  '.space': ['.space size[, fill]', 'Advance by a number of bytes, optionally filling them with a value.'],
+  '.string': ['.string "string"[, "string"...]', 'Emit strings with a terminating NUL byte.'],
+  '.text': ['.text', 'Switch to the text section.'],
+  '.type': ['.type symbol, @function|@object', 'Set a symbol’s type in the object symbol table.'],
+  '.word': ['.word expression[, expression...]', 'Emit target-sized word values.'],
+};
 const assemblyDirectives = {
-  ARM: ['.align', '.ascii', '.asciz', '.balign', '.bss', '.byte', '.cpu', '.data', '.end', '.equ', '.extern', '.global', '.globl', '.hword', '.include', '.ltorg', '.macro', '.section', '.set', '.size', '.space', '.string', '.text', '.thumb', '.thumb_func', '.type', '.word'],
-  'RISC-V': ['.2byte', '.4byte', '.8byte', '.align', '.ascii', '.asciz', '.attribute', '.balign', '.bss', '.byte', '.comm', '.data', '.double', '.dword', '.equ', '.float', '.globl', '.half', '.include', '.insn', '.long', '.macro', '.option', '.p2align', '.quad', '.section', '.set', '.size', '.space', '.string', '.text', '.type', '.word', '.zero']
+  ARM: {
+    ...commonAssemblyDirectives,
+    '.end': ['.end', 'Mark the end of the assembly source file.'],
+    '.cpu': ['.cpu name', 'Select the target processor for assembly.'],
+    '.hword': ['.hword expression[, expression...]', 'Emit 16-bit values.'],
+    '.ltorg': ['.ltorg', 'Emit the pending literal pool at the current location.'],
+    '.thumb': ['.thumb', 'Assemble subsequent instructions in Thumb mode.'],
+    '.thumb_func': ['.thumb_func [symbol]', 'Mark a symbol as a Thumb function entry point.'],
+  },
+  'RISC-V': {
+    ...commonAssemblyDirectives,
+    '.2byte': ['.2byte expression[, expression...]', 'Emit 16-bit values.'],
+    '.4byte': ['.4byte expression[, expression...]', 'Emit 32-bit values.'],
+    '.8byte': ['.8byte expression[, expression...]', 'Emit 64-bit values.'],
+    '.attribute': ['.attribute tag, value', 'Record a RISC-V object-file attribute.'],
+    '.comm': ['.comm symbol, length[, alignment]', 'Declare a common symbol with the requested size and optional alignment.'],
+    '.double': ['.double expression[, expression...]', 'Emit double-precision floating-point values.'],
+    '.dword': ['.dword expression[, expression...]', 'Emit 64-bit values.'],
+    '.float': ['.float expression[, expression...]', 'Emit single-precision floating-point values.'],
+    '.half': ['.half expression[, expression...]', 'Emit 16-bit values.'],
+    '.insn': ['.insn format, fields...', 'Encode an instruction from its RISC-V format and fields.'],
+    '.long': ['.long expression[, expression...]', 'Emit 32-bit values.'],
+    '.option': ['.option option', 'Set a RISC-V assembler option, such as `rvc` or `norvc`.'],
+    '.p2align': ['.p2align exponent[, fill[, max]]', 'Align to a boundary of 2 raised to the exponent bytes.'],
+    '.quad': ['.quad expression[, expression...]', 'Emit 64-bit values.'],
+    '.zero': ['.zero size[, fill]', 'Emit the requested number of zero or fill bytes.'],
+  }
 };
 
 function getAssemblyInstructionNames(table, architecture) {
@@ -562,7 +620,9 @@ function makeAssemblyCompletionProvider(table, architecture) {
         const details = instructionDetails(name, architecture);
         add(name, vscode.CompletionItemKind.Function, details?.format || '', info?.[1] || info?.[0] || 'Assembly instruction.');
       }
-      for (const directive of directives) add(directive, vscode.CompletionItemKind.Keyword, 'Assembler directive');
+      for (const [directive, [format, description]] of Object.entries(directives)) {
+        add(directive, vscode.CompletionItemKind.Keyword, format, description);
+      }
       return items;
     }
   };
@@ -607,8 +667,8 @@ function activate(context) {
   const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM');
   const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V');
   context.subscriptions.push(
-    vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM', armForthRegisterHovers)),
-    vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V', rvForthRegisterHovers)),
+    vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM', armForthRegisterHovers, assemblyDirectives.ARM)),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V', rvForthRegisterHovers, assemblyDirectives['RISC-V'])),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, '.'),
     vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, '.'),
     vscode.languages.registerInlayHintsProvider('amforth-rv-asm', makeRvForthRegisterInlayProvider()),
