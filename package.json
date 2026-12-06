@@ -1,0 +1,55 @@
+{
+  "name": "amforth32",
+  "displayName": "Forth and ARM & RISC-V Assembly",
+  "description": "Syntax highlighting and instruction hover help for ARM Cortex-M3 Thumb and RV32IM assembly.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "GPL-3.0-or-later",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages", "Other"],
+  "activationEvents": ["onLanguage:amforth-arm-asm", "onLanguage:amforth-rv-asm", "onLanguage:amforth-forth"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      { "id": "amforth-arm-asm", "aliases": ["AmForth ARM Assembly", "amforth-arm-asm"], "configuration": "./arm-language-configuration.json" },
+      { "id": "amforth-rv-asm", "aliases": ["AmForth RISC-V Assembly", "amforth-rv-asm"], "configuration": "./riscv-language-configuration.json" },
+      { "id": "amforth-forth", "aliases": ["AmForth Forth", "Forth", "amforth-forth"], "extensions": [".f", ".fr", ".frt", ".fth", ".4th", ".forth"], "configuration": "./forth-language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "amforth-arm-asm", "scopeName": "source.amforth.arm", "path": "./syntaxes/arm.tmLanguage.json" },
+      { "language": "amforth-rv-asm", "scopeName": "source.amforth.riscv", "path": "./syntaxes/riscv.tmLanguage.json" },
+      { "language": "amforth-forth", "scopeName": "source.amforth.forth", "path": "./syntaxes/forth.tmLanguage.json" }
+    ],
+    "configurationDefaults": {
+      "//editor.tokenColorCustomizations": {
+        "textMateRules": [
+          { "scope": "source.amforth.forth keyword.control.forth", "settings": { "foreground": "#c586c0", "fontStyle": "bold" } },
+          { "scope": "source.amforth.forth keyword.other.forth", "settings": { "foreground": "#569cd6" } },
+          { "scope": "source.amforth.forth storage.type.forth", "settings": { "foreground": "#4ec9b0" } },
+          { "scope": "source.amforth.forth entity.name.function.forth", "settings": { "foreground": "#dcdcaa", "fontStyle": "bold" } },
+          { "scope": "source.amforth.forth constant.other.forth", "settings": { "foreground": "#b5cea8" } },
+          { "scope": "source.amforth.forth variable.other.forth", "settings": { "foreground": "#9cdcfe" } },
+          { "scope": "source.amforth.forth string.quoted.double.forth", "settings": { "foreground": "#ce9178" } },
+          { "scope": "source.amforth.forth constant.numeric.forth", "settings": { "foreground": "#b5cea8" } },
+          { "scope": "source.amforth.forth comment", "settings": { "foreground": "#6a9955", "fontStyle": "italic" } }
+        ]
+      },
+      "files.associations": {
+        "**/arm/**/*.s": "amforth-arm-asm",
+        "**/arm/**/*.S": "amforth-arm-asm",
+        "**/arm/**/*.inc": "amforth-arm-asm",
+        "**/rv/**/*.s": "amforth-rv-asm",
+        "**/rv/**/*.S": "amforth-rv-asm",
+        "**/rv/**/*.inc": "amforth-rv-asm",
+        "**/rv/**/*.K": "amforth-rv-asm",
+        "**/rv/**/*.k": "amforth-rv-asm",
+        "**/*.f": "amforth-forth",
+        "**/*.fr": "amforth-forth",
+        "**/*.frt": "amforth-forth",
+        "**/*.fth": "amforth-forth",
+        "**/*.4th": "amforth-forth",
+        "**/*.forth": "amforth-forth"
+      }
+    }
+  }
+}

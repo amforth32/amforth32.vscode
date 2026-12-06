@@ -1,0 +1,301 @@
+const vscode = require('vscode');
+
+const arm = {
+  adc: ['Add with carry', 'Adds the operand and carry flag to the destination. Updates condition flags when the S suffix is present.'],
+  add: ['Add', 'Adds the operands and writes the result to the destination register.'],
+  adr: ['Form PC-relative address', 'Calculates a PC-relative address and places it in a register.'],
+  and: ['Bitwise AND', 'Writes the bitwise AND of the operands to the destination register.'],
+  asr: ['Arithmetic shift right', 'Shifts the value right while preserving its sign bit.'],
+  b: ['Branch', 'Branches to a label. Conditional forms include BEQ, BNE, BCS/BHS, BCC/BLO, BMI, BPL, BVS, BVC, BHI, BLS, BGE, BLT, BGT and BLE.'],
+  bfc: ['Bit-field clear', 'Clears a specified bit-field in a register (Thumb-2).'],
+  bfi: ['Bit-field insert', 'Inserts low-order bits from a source register into a bit-field (Thumb-2).'],
+  bic: ['Bit clear', 'Writes Rn AND NOT Operand2 to the destination register.'],
+  bkpt: ['Breakpoint', 'Requests entry to the debug state with an optional immediate value.'],
+  bl: ['Branch with link', 'Calls a subroutine: branches to the target and stores the return address in LR.'],
+  blx: ['Branch with link and exchange', 'Calls a subroutine and exchanges instruction-set state where supported. Cortex-M executes Thumb instructions only.'],
+  bx: ['Branch and exchange', 'Branches to the address in a register. On Cortex-M, bit 0 selects Thumb state and must be set for code addresses.'],
+  cbz: ['Compare and branch if zero', 'Branches to a forward label when a register is zero (Thumb).'],
+  cbnz: ['Compare and branch if nonzero', 'Branches to a forward label when a register is nonzero (Thumb).'],
+  clz: ['Count leading zeros', 'Counts leading zero bits in a register and writes the count to the destination.'],
+  cmn: ['Compare negative', 'Adds operands and updates flags without storing the result.'],
+  cmp: ['Compare', 'Subtracts operands for flag-setting purposes without storing the result.'],
+  cpsid: ['Disable interrupts', 'Masks configurable interrupts (PRIMASK) when used as `cpsid i`. Privileged instruction.'],
+  cpsie: ['Enable interrupts', 'Clears PRIMASK when used as `cpsie i`. Privileged instruction.'],
+  dmb: ['Data memory barrier', 'Ensures explicit memory accesses before the barrier are observed before accesses after it.'],
+  dsb: ['Data synchronization barrier', 'Waits for prior explicit memory accesses to complete before execution continues.'],
+  isb: ['Instruction synchronization barrier', 'Flushes the instruction pipeline so subsequent instructions use updated execution context.'],
+  eor: ['Exclusive OR', 'Writes the bitwise XOR of the operands to the destination register.'],
+  it: ['If-Then', 'Sets the condition for one to four following Thumb instructions. The mask suffix controls then/else slots (for example, ITE EQ).'],
+  ldm: ['Load multiple', 'Loads a register list from consecutive memory words. Common aliases include LDMIA and POP.'],
+  ldr: ['Load register', 'Loads a word from memory, or a literal/address with assembler pseudo forms such as `ldr r0, =symbol`.'],
+  ldrb: ['Load byte', 'Loads an unsigned byte from memory and zero-extends it.'],
+  ldrh: ['Load halfword', 'Loads an unsigned 16-bit halfword and zero-extends it.'],
+  ldrsb: ['Load signed byte', 'Loads a byte and sign-extends it to 32 bits.'],
+  ldrsh: ['Load signed halfword', 'Loads a 16-bit halfword and sign-extends it to 32 bits.'],
+  lsl: ['Logical shift left', 'Shifts bits left, filling low bits with zero.'],
+  lsr: ['Logical shift right', 'Shifts bits right, filling high bits with zero.'],
+  mrs: ['Move from special register', 'Copies a special register such as APSR, IPSR, MSP or PSP to a general-purpose register.'],
+  msr: ['Move to special register', 'Writes a general-purpose register to a writable special register. Privilege and mask rules apply.'],
+  mla: ['Multiply-accumulate', 'Multiplies two registers and adds a third register to the product.'],
+  mls: ['Multiply-subtract', 'Subtracts a product from an accumulator register.'],
+  mov: ['Move', 'Copies an operand to a register. Immediate and register forms are available.'],
+  movt: ['Move top', 'Writes an immediate value to bits 31:16, preserving bits 15:0 (Thumb-2).'],
+  movw: ['Move wide', 'Writes a 16-bit immediate to bits 15:0 and clears bits 31:16 (Thumb-2).'],
+  mul: ['Multiply', 'Multiplies two registers and writes the low 32 bits of the product.'],
+  mvn: ['Move NOT', 'Writes the bitwise complement of the operand to the destination.'],
+  nop: ['No operation', 'Performs no architectural operation.'],
+  orr: ['Bitwise OR', 'Writes the bitwise OR of the operands to the destination register.'],
+  pkhbt: ['Pack halfwords, bottom', 'Combines the bottom halfword of one register with the top halfword of another (Thumb-2).'],
+  pop: ['Pop registers', 'Loads a register list from the stack and advances SP.'],
+  push: ['Push registers', 'Decrements SP and stores a register list on the stack.'],
+  rev: ['Reverse bytes', 'Reverses byte order in a 32-bit register.'],
+  rev16: ['Reverse bytes in halfwords', 'Reverses byte order independently in each halfword.'],
+  revsh: ['Reverse and sign-extend halfword', 'Reverses bytes in the low halfword and sign-extends the result.'],
+  ror: ['Rotate right', 'Rotates operand bits right; bits shifted out at the low end re-enter at the high end.'],
+  rsb: ['Reverse subtract', 'Subtracts Rn from the second operand and writes the result.'],
+  sbc: ['Subtract with carry', 'Subtracts an operand and the inverted carry/borrow contribution.'],
+  sbfx: ['Signed bit-field extract', 'Extracts a bit-field and sign-extends it (Thumb-2).'],
+  sdiv: ['Signed divide', 'Divides a signed 32-bit numerator by a signed 32-bit denominator (Thumb-2).'],
+  sev: ['Send event', 'Signals an event to event-waiting processors.'],
+  stm: ['Store multiple', 'Stores a register list to consecutive memory words. Common aliases include STMIA and PUSH.'],
+  str: ['Store register', 'Stores a word from a register to memory.'],
+  strb: ['Store byte', 'Stores the low 8 bits of a register to memory.'],
+  strh: ['Store halfword', 'Stores the low 16 bits of a register to memory.'],
+  sub: ['Subtract', 'Subtracts the second operand from the first and writes the result.'],
+  svc: ['Supervisor call', 'Raises a synchronous exception with an 8-bit service number. Often written SVC or SWI.'],
+  sxtb: ['Sign-extend byte', 'Sign-extends the low byte of a register to 32 bits.'],
+  sxth: ['Sign-extend halfword', 'Sign-extends the low halfword of a register to 32 bits.'],
+  tbb: ['Table branch byte', 'Uses a byte table indexed by Rn to perform a PC-relative branch (Thumb-2).'],
+  tbh: ['Table branch halfword', 'Uses a halfword table indexed by Rn to perform a PC-relative branch (Thumb-2).'],
+  tst: ['Test bits', 'ANDs operands and updates flags without storing the result.'],
+  udiv: ['Unsigned divide', 'Divides an unsigned 32-bit numerator by an unsigned 32-bit denominator (Thumb-2).'],
+  ubfx: ['Unsigned bit-field extract', 'Extracts a bit-field and zero-extends it (Thumb-2).'],
+  uxtb: ['Zero-extend byte', 'Keeps the low byte and clears all higher bits.'],
+  uxth: ['Zero-extend halfword', 'Keeps the low halfword and clears all higher bits.'],
+  wfe: ['Wait for event', 'Enters a low-power wait state until an event occurs.'],
+  wfi: ['Wait for interrupt', 'Enters a low-power wait state until an interrupt occurs.'],
+  yield: ['Yield hint', 'Hints that the current thread can yield to another execution context.']
+};
+
+const rv = {
+  lui: ['Load upper immediate', 'Places the 20-bit immediate in bits 31:12 and clears bits 11:0. RV32I.'],
+  auipc: ['Add upper immediate to PC', 'Adds the U-immediate shifted left 12 to the address of this instruction. RV32I.'],
+  jal: ['Jump and link', 'Writes PC+4 to rd and jumps to the PC-relative target. Pseudonym `j` uses x0 as rd. RV32I.'],
+  jalr: ['Jump and link register', 'Writes PC+4 to rd and jumps to (rs1+imm) with bit 0 cleared. `ret` and `jr` are aliases. RV32I.'],
+  beq: ['Branch if equal', 'Branches to a PC-relative target when rs1 equals rs2. RV32I.'],
+  bne: ['Branch if not equal', 'Branches when rs1 differs from rs2. RV32I.'],
+  blt: ['Branch if less than', 'Branches when rs1 is less than rs2 using signed comparison. RV32I.'],
+  bge: ['Branch if greater or equal', 'Branches when rs1 is greater than or equal to rs2 using signed comparison. RV32I.'],
+  bltu: ['Branch if less than, unsigned', 'Branches using an unsigned comparison. RV32I.'],
+  bgeu: ['Branch if greater or equal, unsigned', 'Branches using an unsigned comparison. RV32I.'],
+  lb: ['Load byte', 'Loads a signed byte from memory at rs1+imm. RV32I.'],
+  lh: ['Load halfword', 'Loads a signed 16-bit value from memory at rs1+imm. RV32I.'],
+  lw: ['Load word', 'Loads a 32-bit value from memory at rs1+imm. RV32I.'],
+  lbu: ['Load byte unsigned', 'Loads a byte and zero-extends it. RV32I.'],
+  lhu: ['Load halfword unsigned', 'Loads a halfword and zero-extends it. RV32I.'],
+  sb: ['Store byte', 'Stores the low byte of rs2 to memory at rs1+imm. RV32I.'],
+  sh: ['Store halfword', 'Stores the low halfword of rs2 to memory at rs1+imm. RV32I.'],
+  sw: ['Store word', 'Stores rs2 to memory at rs1+imm. RV32I.'],
+  addi: ['Add immediate', 'Adds a sign-extended 12-bit immediate to rs1. `nop`, `li`, `mv` and `addi` aliases use this instruction. RV32I.'],
+  slti: ['Set less than immediate', 'Writes 1 if signed rs1 is less than the sign-extended immediate, otherwise 0. RV32I.'],
+  sltiu: ['Set less than immediate, unsigned', 'Writes 1 if unsigned rs1 is less than the sign-extended immediate interpreted unsigned. RV32I.'],
+  xori: ['XOR immediate', 'XORs rs1 with a sign-extended immediate. RV32I.'],
+  ori: ['OR immediate', 'ORs rs1 with a sign-extended immediate. RV32I.'],
+  andi: ['AND immediate', 'ANDs rs1 with a sign-extended immediate. RV32I.'],
+  slli: ['Shift left logical immediate', 'Shifts rs1 left by the encoded shift amount. RV32I.'],
+  srli: ['Shift right logical immediate', 'Shifts rs1 right, filling high bits with zero. RV32I.'],
+  srai: ['Shift right arithmetic immediate', 'Shifts rs1 right while replicating its sign bit. RV32I.'],
+  add: ['Add', 'Adds rs1 and rs2. RV32I.'],
+  sub: ['Subtract', 'Subtracts rs2 from rs1. RV32I.'],
+  sll: ['Shift left logical', 'Shifts rs1 left by the low 5 bits of rs2. RV32I.'],
+  slt: ['Set less than', 'Writes 1 if signed rs1 is less than rs2, otherwise 0. RV32I.'],
+  sltu: ['Set less than, unsigned', 'Writes 1 if unsigned rs1 is less than rs2, otherwise 0. RV32I.'],
+  xor: ['Exclusive OR', 'Writes rs1 XOR rs2. RV32I.'],
+  srl: ['Shift right logical', 'Shifts rs1 right by the low 5 bits of rs2, filling with zero. RV32I.'],
+  sra: ['Shift right arithmetic', 'Shifts rs1 right by the low 5 bits of rs2, replicating the sign bit. RV32I.'],
+  or: ['Bitwise OR', 'Writes rs1 OR rs2. RV32I.'],
+  and: ['Bitwise AND', 'Writes rs1 AND rs2. RV32I.'],
+  fence: ['Memory ordering fence', 'Orders selected memory and I/O operations before and after the fence. RV32I.'],
+  fencei: ['Instruction fetch fence', 'Synchronizes instruction fetch with prior stores to code. Zifencei.'],
+  ecall: ['Environment call', 'Requests a service from the execution environment and raises an exception. RV32I.'],
+  ebreak: ['Breakpoint', 'Raises a breakpoint exception, commonly used by debuggers. RV32I.'],
+  m: ['Multiply', 'Low 32 bits of the product. M extension.'],
+  mul: ['Multiply', 'Writes the low 32 bits of rs1 × rs2. RV32M.'],
+  mulh: ['Multiply high signed × signed', 'Writes the high 32 bits of a signed × signed product. RV32M.'],
+  mulhsu: ['Multiply high signed × unsigned', 'Writes the high 32 bits of signed rs1 × unsigned rs2. RV32M.'],
+  mulhu: ['Multiply high unsigned', 'Writes the high 32 bits of an unsigned × unsigned product. RV32M.'],
+  div: ['Signed divide', 'Divides signed rs1 by signed rs2. RV32M.'],
+  divu: ['Unsigned divide', 'Divides unsigned rs1 by unsigned rs2. RV32M.'],
+  rem: ['Signed remainder', 'Returns the signed remainder of rs1 divided by rs2. RV32M.'],
+  remu: ['Unsigned remainder', 'Returns the unsigned remainder. RV32M.'],
+  csrrw: ['Atomic CSR read/write', 'Reads a CSR, writes rs1 to it, and returns the old CSR value in rd. Zicsr.'],
+  csrrs: ['Atomic CSR read/set', 'Reads a CSR and sets bits selected by rs1; rs1=x0 performs no write. Zicsr.'],
+  csrrc: ['Atomic CSR read/clear', 'Reads a CSR and clears bits selected by rs1; rs1=x0 performs no write. Zicsr.'],
+  csrrwi: ['CSR read/write immediate', 'Writes a zero-extended 5-bit immediate to a CSR and returns its old value. Zicsr.'],
+  csrrsi: ['CSR read/set immediate', 'Sets CSR bits selected by a 5-bit immediate. Zicsr.'],
+  csrrci: ['CSR read/clear immediate', 'Clears CSR bits selected by a 5-bit immediate. Zicsr.'],
+  nop: ['No operation', 'Assembler alias for `addi x0, x0, 0`; the architectural effect is no change to visible state.'],
+  li: ['Load immediate', 'Loads an immediate value into a register. The assembler may expand this into one or more instructions depending on the value.'],
+  la: ['Load address', 'Loads a symbol address. Expansion depends on code model and `.option pic`: commonly `auipc` plus `addi`, or a GOT-relative sequence.'],
+  lla: ['Load local address', 'Loads a local symbol address, commonly with an `auipc` plus `addi` PC-relative pair.'],
+  lga: ['Load global address', 'Loads a global symbol address through the GOT, commonly using `auipc` plus a load.'],
+  mv: ['Move register', 'Copies a register using `addi rd, rs, 0`.'],
+  not: ['Bitwise NOT', 'Inverts every bit using `xori rd, rs, -1`.'],
+  neg: ['Negate', 'Computes two’s-complement negation using `sub rd, x0, rs`.'],
+  seqz: ['Set if equal to zero', 'Writes 1 when rs is zero, otherwise 0; expands to `sltiu rd, rs, 1`.'],
+  snez: ['Set if not equal to zero', 'Writes 1 when rs is nonzero, otherwise 0; expands to `sltu rd, x0, rs`.'],
+  sltz: ['Set if less than zero', 'Writes 1 when rs is negative, otherwise 0; expands to `slt rd, rs, x0`.'],
+  sgtz: ['Set if greater than zero', 'Writes 1 when rs is positive, otherwise 0; expands to `slt rd, x0, rs`.'],
+  sgt: ['Set if greater than', 'Compares rs greater than rt by reversing operands: `slt rd, rt, rs`.'],
+  j: ['Unconditional jump', 'Assembler alias for `jal x0, label`; jumps without saving a return address.'],
+  jr: ['Jump to register', 'Assembler alias for `jalr x0, 0(rs)`; jumps through a register without saving a return address.'],
+  ret: ['Return from subroutine', 'Assembler alias for `jalr x0, 0(ra)`; jumps to the return address.'],
+  call: ['Call far-away subroutine', 'Pseudo-instruction that expands to an `auipc`/`jalr` pair with a call relocation. The one-operand form saves the return address in `ra`; a two-operand form selects the link register.'],
+  tail: ['Tail call far-away subroutine', 'Pseudo-instruction that jumps without saving a return address, usually expanding to `auipc` plus `jalr x0`. The assembler uses a scratch register.'],
+  jump: ['Jump to far-away label', 'Pseudo-instruction that expands to `auipc` plus `jalr x0` using the specified scratch register.'],
+  beqz: ['Branch if zero', 'Assembler alias for `beq rs, x0, label`.'],
+  bnez: ['Branch if nonzero', 'Assembler alias for `bne rs, x0, label`.'],
+  blez: ['Branch if less than or equal to zero', 'Assembler alias for `bge x0, rs, label`.'],
+  bgez: ['Branch if greater than or equal to zero', 'Assembler alias for `bge rs, x0, label`.'],
+  bltz: ['Branch if less than zero', 'Assembler alias for `blt rs, x0, label`.'],
+  bgtz: ['Branch if greater than zero', 'Assembler alias for `blt x0, rs, label`.'],
+  ble: ['Branch if less than or equal', 'Assembler alias for `bge rt, rs, label`, with operands reversed.'],
+  bgt: ['Branch if greater than', 'Assembler alias for `blt rt, rs, label`, with operands reversed.'],
+  bleu: ['Branch if less than or equal, unsigned', 'Assembler alias for `bgeu rt, rs, label`, with operands reversed.'],
+  bgtu: ['Branch if greater than, unsigned', 'Assembler alias for `bltu rt, rs, label`, with operands reversed.']
+};
+
+function makeProvider(table, architecture) {
+  return {
+    provideHover(document, position) {
+      const range = document.getWordRangeAtPosition(position, /[A-Za-z][A-Za-z0-9.]*/);
+      if (!range) return;
+      const token = document.getText(range).toLowerCase().replace(/\./g, '');
+      let info = table[token];
+      if (architecture === 'ARM' && !info) {
+        const branch = token.match(/^b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$/);
+        if (branch) info = table.b;
+        if (!info) {
+          const base = token.replace(/s(?:(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le))?$/, '');
+          info = table[base];
+        }
+      }
+      if (!info) return;
+      const md = new vscode.MarkdownString();
+      md.appendMarkdown(`**${info[0]}**  \n\`${token.toUpperCase()}\` · ${architecture}\n\n${info[1]}`);
+      const details = instructionDetails(token, architecture);
+      if (details) {
+        md.appendMarkdown(`\n\n**Instruction format**  \n\`${details.format}\`\n\n**Addressing modes**  \n${details.addressing}`);
+      }
+      md.appendMarkdown(architecture === 'ARM' ? '\n\n*Cortex-M3 Thumb/Thumb-2 instruction set.*' : '\n\n*RV32I base, common M/Zicsr instructions, and assembler pseudoinstructions.*');
+      md.isTrusted = false;
+      return new vscode.Hover(md, range);
+    }
+  };
+}
+
+function instructionDetails(token, architecture) {
+  if (architecture === 'ARM') {
+    if (/^(ldr|str)(b|h|sb|sh)?$/.test(token)) {
+      return {
+        format: `${token.toUpperCase()} Rt, [Rn{, offset}]{!}  |  ${token.toUpperCase()} Rt, [Rn], offset`,
+        addressing: 'Base register with no offset, immediate offset, or register offset (optionally shifted where supported); pre-index with `!` updates the base before access, post-index updates it after. Thumb encoding and offset limits vary by load/store size.'
+      };
+    }
+    if (/^(ldm|stm|push|pop)$/.test(token)) {
+      return {
+        format: 'LDM/STM Rn{!}, {register-list}  |  PUSH/POP {register-list}',
+        addressing: 'Multiple-register transfer from/to consecutive words; LDM/STM use the base register and optional write-back. PUSH/POP use the stack pointer.'
+      };
+    }
+    if (/^(b|bl|blx|bx|cbz|cbnz)$/.test(token) || /^b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$/.test(token)) {
+      return {
+        format: 'B{cond} label  |  BL label  |  BX/BLX Rm  |  CBZ/CBNZ Rn, label',
+        addressing: 'PC-relative label for B/BL/CBZ/CBNZ; register target for BX/BLX. Branch ranges and condition suffix availability depend on the Thumb encoding.'
+      };
+    }
+    if (/^(adr)$/.test(token)) {
+      return { format: 'ADR Rd, label', addressing: 'PC-relative address formed from the aligned program counter and an immediate offset.' };
+    }
+    if (/^(mrs|msr)$/.test(token)) {
+      return { format: 'MRS Rd, special-register  |  MSR special-register, Rn', addressing: 'Register transfer to or from an APSR/IPSR/MSP/PSP-style special register; accepted registers depend on privilege and instruction form.' };
+    }
+    if (/^(dmb|dsb|isb)$/.test(token)) {
+      return { format: `${token.toUpperCase()} [option]`, addressing: 'Optional barrier option; no data-memory addressing mode.' };
+    }
+    if (/^(svc|bkpt|cpsid|cpsie|it|wfe|wfi|sev|yield|nop)$/.test(token)) {
+      return { format: 'Instruction-specific immediate, condition, or no operand', addressing: 'No data-memory addressing mode.' };
+    }
+    if (/^(bfc|bfi|sbfx|ubfx)$/.test(token)) {
+      return { format: 'BFC Rd, #lsb, #width  |  BFI Rd, Rn, #lsb, #width  |  SBFX/UBFX Rd, Rn, #lsb, #width', addressing: 'Register operands with immediate bit position and width; no memory addressing.' };
+    }
+    if (/^(clz|rev|rev16|revsh|sxtb|sxth)$/.test(token)) {
+      return { format: `${token.toUpperCase()} Rd, Rm`, addressing: 'Register operands only; no memory addressing.' };
+    }
+    if (/^(mla|mls)$/.test(token)) {
+      return { format: `${token.toUpperCase()} Rd, Rn, Rm, Ra`, addressing: 'Register operands only; no memory addressing.' };
+    }
+    if (/^(sdiv|udiv|mul)$/.test(token)) {
+      return { format: `${token.toUpperCase()} Rd, Rn, Rm`, addressing: 'Register operands only; no memory addressing.' };
+    }
+    if (/^(pkhbt)$/.test(token)) {
+      return { format: 'PKHBT Rd, Rn, Rm{, LSL #imm}', addressing: 'Register operands with optional immediate shift; no memory addressing.' };
+    }
+    if (/^(cmp|cmn|tst)$/.test(token)) {
+      return { format: `${token.toUpperCase()} Rn, Operand2`, addressing: 'Operand2 is an immediate or a register, optionally shifted (shift forms vary by instruction and encoding); no memory access.' };
+    }
+    if (/^(adc|add|and|asr|bic|eor|lsl|lsr|mov|mvn|orr|ror|rsb|sbc|sub)$/.test(token)) {
+      return { format: `${token.toUpperCase()}{S} Rd, Rn, Operand2  |  ${token.toUpperCase()}{S} Rd, Operand2`, addressing: 'Operand2 can be an immediate or a register, optionally shifted (LSL/LSR/ASR/ROR); exact forms depend on the instruction and Thumb encoding. No memory addressing.' };
+    }
+  } else {
+    if (token === 'li') return { format: 'LI rd, immediate', addressing: 'Immediate operand; the assembler chooses one or more instructions to construct the value.' };
+    if (token === 'la') return { format: 'LA rd, symbol', addressing: 'Symbol address. Common non-PIC expansion is PC-relative `auipc` + `addi`; PIC mode may load the address from the GOT.' };
+    if (token === 'lla') return { format: 'LLA rd, local-symbol', addressing: 'Local symbol address via a PC-relative `auipc` + `addi` relocation pair.' };
+    if (token === 'lga') return { format: 'LGA rd, global-symbol', addressing: 'Global symbol address via the GOT, commonly `auipc` + load; exact expansion is toolchain and code-model dependent.' };
+    if (/^(nop|mv|not|neg|seqz|snez|sltz|sgtz)$/.test(token)) {
+      const formats = { nop: 'NOP', mv: 'MV rd, rs', not: 'NOT rd, rs', neg: 'NEG rd, rs', seqz: 'SEQZ rd, rs', snez: 'SNEZ rd, rs', sltz: 'SLTZ rd, rs', sgtz: 'SGTZ rd, rs' };
+      return { format: formats[token], addressing: 'Register operands only; expands to an RV32I base instruction (no memory addressing).' };
+    }
+    if (token === 'sgt') return { format: 'SGT rd, rs, rt', addressing: 'Register operands only; expands to `slt rd, rt, rs` with the comparison operands reversed.' };
+    if (/^(beqz|bnez|blez|bgez|bltz|bgtz)$/.test(token)) return { format: `${token.toUpperCase()} rs, label`, addressing: 'PC-relative branch target; compares rs with x0. The assembler maps it to a base conditional branch.' };
+    if (/^(ble|bgt|bleu|bgtu)$/.test(token)) return { format: `${token.toUpperCase()} rs, rt, label`, addressing: 'PC-relative branch target; expands to the corresponding BLT/BGE (or unsigned) instruction with operands reversed.' };
+    if (token === 'j') return { format: 'J label', addressing: 'PC-relative unconditional jump; expands to `jal x0, label` and does not save a return address.' };
+    if (token === 'jr') return { format: 'JR rs', addressing: 'Register-indirect jump; expands to `jalr x0, 0(rs)`.' };
+    if (token === 'ret') return { format: 'RET', addressing: 'Register-indirect jump through `ra`; expands to `jalr x0, 0(ra)`.' };
+    if (token === 'call') return { format: 'CALL symbol  |  CALL rd, symbol', addressing: 'Far PC-relative call using `auipc` + `jalr` and a call relocation. The default link register is `ra`; the two-operand form selects rd.' };
+    if (token === 'tail') return { format: 'TAIL symbol', addressing: 'Far PC-relative tail jump using `auipc` + `jalr x0`; the assembler uses a scratch register, commonly `t1`.' };
+    if (token === 'jump') return { format: 'JUMP symbol, rt', addressing: 'Far PC-relative jump using `auipc` + `jalr x0`, with rt supplied as the scratch register.' };
+    if (/^(lb|lh|lw|lbu|lhu|sb|sh|sw)$/.test(token)) {
+      return {
+        format: /^(sb|sh|sw)$/.test(token) ? `${token.toUpperCase()} rs2, offset(rs1)` : `${token.toUpperCase()} rd, offset(rs1)`,
+        addressing: 'Base register plus signed 12-bit immediate offset. RV32I has no indexed, pre-increment, or post-increment load/store mode.'
+      };
+    }
+    if (/^(beq|bne|blt|bge|bltu|bgeu)$/.test(token)) {
+      return { format: `${token.toUpperCase()} rs1, rs2, label`, addressing: 'PC-relative branch target encoded as a signed offset; no data-memory addressing.' };
+    }
+    if (token === 'jal') return { format: 'JAL rd, label', addressing: 'PC-relative signed offset target; `j label` is the assembler pseudoinstruction with rd=x0.' };
+    if (token === 'jalr') return { format: 'JALR rd, offset(rs1)', addressing: 'Register-indirect target: rs1 plus signed 12-bit immediate, with target bit 0 cleared. `ret` and `jr` are aliases.' };
+    if (/^(lui|auipc)$/.test(token)) return { format: `${token.toUpperCase()} rd, imm20`, addressing: '20-bit upper immediate; AUIPC adds it to the PC, while LUI places it in the upper bits.' };
+    if (/^(csrrw|csrrs|csrrc)$/.test(token)) return { format: `${token.toUpperCase()} rd, csr, rs1`, addressing: 'CSR register form: CSR is addressed by a 12-bit CSR number; rs1 supplies the value or bit mask.' };
+    if (/^(csrrwi|csrrsi|csrrci)$/.test(token)) return { format: `${token.toUpperCase()} rd, csr, zimm`, addressing: 'CSR immediate form: CSR is addressed by a 12-bit CSR number; zimm is a 5-bit unsigned immediate.' };
+    if (/^(fence|fencei|ecall|ebreak)$/.test(token)) return { format: token === 'fence' ? 'FENCE pred, succ' : token.toUpperCase(), addressing: 'No data-memory addressing operand.' };
+    if (/^(addi|slti|sltiu|xori|ori|andi|slli|srli|srai)$/.test(token)) {
+      return { format: `${token.toUpperCase()} rd, rs1, imm`, addressing: 'Register plus immediate. Arithmetic immediates are signed 12-bit; shift instructions use an encoded 5-bit shift amount.' };
+    }
+    if (/^(add|sub|sll|slt|sltu|xor|srl|sra|or|and|mul|mulh|mulhsu|mulhu|div|divu|rem|remu)$/.test(token)) {
+      return { format: `${token.toUpperCase()} rd, rs1, rs2`, addressing: 'Register-register operands only; no data-memory addressing.' };
+    }
+  }
+  return undefined;
+}
+
+function activate(context) {
+  context.subscriptions.push(
+    vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM')),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V'))
+  );
+}
+
+function deactivate() {}
+module.exports = { activate, deactivate };

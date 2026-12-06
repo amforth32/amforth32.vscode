@@ -1,0 +1,21 @@
+# amforth32 Forth and ARM/RISC-V Assembly
+
+VS Code extension for Forth and GNU-style assembly used by amforth32 repository.
+
+- ARM source under `arm/` is assigned **AmForth ARM Assembly** and highlights Cortex-M3 Thumb/Thumb-2 instructions.
+- RISC-V source under `rv/` is assigned **AmForth RISC-V Assembly** and highlights RV32I, common RV32M/Zicsr instructions, registers, directives, numbers, labels and comments.
+- Forth files (`.f`, `.fr`, `.frt`, `.fth`, `.4th`, `.forth`) get highlighting for definitions, control words, common core words, strings, numbers and comments.
+- Hover an instruction for a short description and ISA context.
+
+The architecture is selected from the source tree path. The contributed file associations apply to `.s`, `.S`, and `.inc`; RISC-V `.K`/`.k` files are also associated. They do not claim every `.s` file outside the `arm/` and `rv/` trees. For files outside those trees, use **Change Language Mode** and choose the appropriate AmForth assembly mode.
+
+## Debugging
+
+1. Press **F5** to launch an Extension Development Host.
+2. Select the amforth32 workspace to work with.
+3. Open source files from amforth32's `arm/` or `rv/` trees in that host and hover an instruction.
+
+## Installing
+
+To package it for installation, run `make vsix`, then install the generated `.vsix` with **Extensions: Install from VSIX...**. No runtime dependency is required.
+

@@ -1,0 +1,146 @@
+{
+  "scopeName": "source.amforth.arm",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#directives"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#labels"
+    },
+    {
+      "include": "#registers"
+    },
+    {
+      "include": "#instructions"
+    },
+    {
+      "include": "#symbols"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.line.semicolon",
+          "match": ";.*$"
+        },
+        {
+          "name": "comment.line.assembler-at",
+          "match": "@.*$"
+        },
+        {
+          "name": "comment.block",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.assembly",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.assembly",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "directives": {
+      "patterns": [
+        {
+          "name": "keyword.directive.assembly",
+          "match": "(?i)(^|\\s)(\\.[a-z][a-z0-9_.]*|equ|set|macro|endm|include|ifdef|ifndef|endif|if|else|endif)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex",
+          "match": "(?i)(?<![\\w.])(?:0x[0-9a-f]+|[0-9a-f]+h)\\b"
+        },
+        {
+          "name": "constant.numeric.binary",
+          "match": "(?i)(?<![\\w.])(?:0b[01]+|[01]+b)\\b"
+        },
+        {
+          "name": "constant.numeric.decimal",
+          "match": "(?<![\\w.])-?[0-9]+\\b"
+        }
+      ]
+    },
+    "labels": {
+      "patterns": [
+        {
+          "name": "entity.name.label.assembly",
+          "match": "^[ \\t]*[A-Za-z_.$][\\w.$]*:"
+        },
+        {
+          "name": "entity.name.label.assembly",
+          "match": "(?<=\\s)[A-Za-z_.$][\\w.$]*:(?=\\s|$)"
+        }
+      ]
+    },
+    "registers": {
+      "patterns": [
+        {
+          "name": "variable.language.register.assembly",
+          "match": "(?i)\\b(?:r(?:1[0-5]|[0-9])|sp|lr|pc|ip|fp|sl|sb|v[0-9]+|a[0-7]|t[0-6]|s(?:[0-9]|1[01])|zero|ra|gp|tp|x(?:[12]?[0-9]|3[01]))\\b"
+        },
+        {
+          "name": "variable.language.register.assembly",
+          "match": "(?i)\\b(?:apsr|ipsr|epsr|xpsr|msp|psp|primask|basepri|faultmask|control)\\b"
+        }
+      ]
+    },
+    "instructions": {
+      "patterns": [
+        {
+          "name": "keyword.instruction.arm",
+          "match": "(?i)\\b(?:adc|add|adr|and|asr|b(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?|bfc|bfi|bic|bkpt|blx?|bx|cbnz?|clz|cmn|cmp|cps(?:id|ie)|dmb|dsb|eor|it(?:[te]{1,3})?|ldm(?:ia|ib|da|db)?|ldr(?:b|h|sb|sh)?|lsl|lsr|mla|mls|mov(?:t|w)?|mrs|msr|mul|mvn|nop|orr|pkhbt|pop|push|rev(?:16|sh)?|ror|rsb|sbc|sbfx|sdiv|sev|stm(?:ia|ib|da|db)?|str(?:b|h)?|sub|svc|sxtb|sxth|tbb|tbh|tst|udiv|ubfx|uxtb|uxth|wfe|wfi|yield)(?:s(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?)?\\b"
+        }
+      ]
+    },
+    "symbols": {
+      "patterns": [
+        {
+          "name": "constant.language.assembly",
+          "match": "(?i)\\b(?:true|false|null)\\b"
+        },
+        {
+          "name": "variable.other.assembly",
+          "match": "(?i)\\b[A-Za-z_.$][\\w.$]*\\b"
+        }
+      ]
+    }
+  }
+}

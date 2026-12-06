@@ -1,0 +1,175 @@
+{
+  "scopeName": "source.amforth.forth",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#definitions"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#control"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#words"
+    },
+    {
+      "include": "#symbols"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.forth",
+          "match": "\\\\.*$"
+        },
+        {
+          "name": "comment.block.forth",
+          "begin": "\\(",
+          "end": "\\)"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.forth",
+          "begin": "(?i)(?:s|c|abort)?\"|\\.\"",
+          "end": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.operator.string.forth"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.forth",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "constant.character.forth",
+          "match": "(?i)\\bchar\\s+\\S+"
+        }
+      ]
+    },
+    "definitions": {
+      "patterns": [
+        {
+          "name": "meta.definition.forth",
+          "begin": "(?i)(:)(?:\\s+)([^\\s()]+)",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.definition.forth"
+            },
+            "2": {
+              "name": "entity.name.function.forth"
+            }
+          },
+          "end": "(?i)(;)",
+          "endCaptures": {
+            "1": {
+              "name": "keyword.control.definition.forth"
+            }
+          },
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "name": "keyword.control.definition.forth",
+          "match": "(?i)(?<!\\S)(?:;|:noname)(?!\\S)"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.forth",
+          "match": "(?i)(?<!\\S)[+-]?(?:0x[0-9a-f]+|0b[01]+|[0-9]+|\\$[0-9a-f]+|#[0-9]+)(?!\\S)"
+        },
+        {
+          "name": "constant.language.forth",
+          "match": "(?i)(?<!\\S)(?:true|false)(?!\\S)"
+        }
+      ]
+    },
+    "control": {
+      "patterns": [
+        {
+          "name": "keyword.control.forth",
+          "match": "(?i)(?<!\\S)(?:if|else|then|begin|again|until|while|repeat|do|\\?do|loop|\\+loop|leave|unloop|case|of|endof|endcase|exit|recurse|does>|\\[|\\]|literal|postpone|compile,|;)(?!\\S)"
+        },
+        {
+          "name": "keyword.other.forth",
+          "match": "(?i)(?<!\\S)(?:immediate|compile-only|inline|recursive|interpret|\\[\\])(?!\\S)"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "name": "meta.constant.definition.forth",
+          "match": "(?i)(?<!\\S)(constant|2constant)(?:\\s+)([^\\s()]+)",
+          "captures": {
+            "1": {
+              "name": "storage.type.forth"
+            },
+            "2": {
+              "name": "constant.other.forth"
+            }
+          }
+        },
+        {
+          "name": "meta.value.definition.forth",
+          "match": "(?i)(?<!\\S)(value|2value)(?:\\s+)([^\\s()]+)",
+          "captures": {
+            "1": {
+              "name": "storage.type.forth"
+            },
+            "2": {
+              "name": "variable.other.forth"
+            }
+          }
+        },
+        {
+          "name": "storage.type.forth",
+          "match": "(?i)(?<!\\S)(?:variable|2variable|constant|2constant|create|value|2value|user|defer|field:|buffer:|vocabulary|wordlist|marker|task)(?!\\S)"
+        },
+        {
+          "name": "keyword.other.directive.forth",
+          "match": "(?i)(?<!\\S)(?:include|require|needs|also|previous|definitions|only|forth|assembler)(?!\\S)"
+        }
+      ]
+    },
+    "words": {
+      "patterns": [
+        {
+          "name": "keyword.other.forth",
+          "match": "(?i)(?<!\\S)(?:dup|drop|swap|over|rot|-rot|2dup|2drop|2swap|2over|pick|roll|tuck|nip|depth|\\?dup|and|or|xor|invert|lshift|rshift|\\+|-|\\*|/|mod|/mod|\\*/|\\*/mod|1\\+|1-|2\\+|2-|2\\*|2/|abs|negate|min|max|=|<>|<|>|<=|>=|u<|u>|0=|0<>|0<|0>|0<=|0>=|@|!|\\+!|c@|c!|2@|2!|here|allot|,|c,|cells|cell\\+|cell|char\\+|count|move|fill|erase|compare|execute|catch|throw|>r|r>|r@|i|j|unloop|emit|key|key\\?|type|cr|space|spaces|\\.|u\\.|hex\\.|decimal\\.|base|hex|decimal|accept|words|see|find|to|is|action-of|\\[char\\]|postpone|compile,)(?!\\S)"
+        }
+      ]
+    },
+    "symbols": {
+      "patterns": [
+        {
+          "name": "constant.other.forth",
+          "match": "(?i)(?<!\\S)(?:[A-Za-z_][A-Za-z0-9_?+*/!@.<>=:-]*|[+*/!@<>=-]+)(?!\\S)"
+        }
+      ]
+    }
+  }
+}
