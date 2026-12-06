@@ -15,11 +15,13 @@ VS Code extension for Forth and GNU-style assembly used by amforth32 repository.
 
 The architecture is selected from the source tree path. The contributed file associations apply to `.s`, `.S`, and `.inc`; RISC-V `.K`/`.k` files are also associated. They do not claim every `.s` file outside the `arm/` and `rv/` trees. For files outside those trees, use **Change Language Mode** and choose the appropriate AmForth assembly mode.
 
-## Debugging
+## Developing
 
 1. Press **F5** to launch an Extension Development Host.
 2. Select the amforth32 workspace to work with.
-3. Open a Forth file, type a word prefix or press **Ctrl+Space** to see dictionary completions, and hover a word for TOC help. In `arm/` or `rv/` assembly, type an instruction prefix, a directive prefix, or an operand to get completions.
+
+Open a Forth file, type a word prefix or press **Ctrl+Space** to see dictionary completions, and hover a word for TOC help.
+In `arm/` or `rv/` assembly, type an instruction prefix, a directive prefix, or an operand to get completions.
 
 ## Installing
 

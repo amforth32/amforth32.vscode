@@ -8,7 +8,10 @@ VSIX := build/amforth-asm-help-$(VERSION).vsix
 .PHONY: help vsix install clean
 
 help:
-	@printf '%s\n' 'Targets:' '  make vsix     Package the extension as $(VSIX)' '  make install  Package and install it in VS Code' '  make clean    Remove the generated VSIX'
+	@printf 'Targets:\n'
+	@printf '  make vsix     Package the extension as $(VSIX)\n'
+	@printf '  make install  Package and install it in VS Code\n'
+	@printf '  make clean    Remove the generated VSIX\n'
 
 vsix:
 	mkdir -p build

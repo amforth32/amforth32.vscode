@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Launch AmForth Assembly Extension",
+      "name": "Launch Extension",
       "type": "extensionHost",
       "request": "launch",
       "args": [

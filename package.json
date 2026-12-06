@@ -7,13 +7,13 @@
   "license": "GPL-3.0-or-later",
   "engines": { "vscode": "^1.80.0" },
   "categories": ["Programming Languages", "Other"],
-  "activationEvents": ["onLanguage:amforth-arm-asm", "onLanguage:amforth-rv-asm", "onLanguage:amforth-forth"],
+  "//activationEvents": ["onLanguage:amforth-arm-asm", "onLanguage:amforth-rv-asm", "onLanguage:amforth-forth"],
   "main": "./extension.js",
   "contributes": {
     "languages": [
-      { "id": "amforth-arm-asm", "aliases": ["AmForth ARM Assembly", "amforth-arm-asm"], "configuration": "./arm-language-configuration.json" },
-      { "id": "amforth-rv-asm", "aliases": ["AmForth RISC-V Assembly", "amforth-rv-asm"], "configuration": "./riscv-language-configuration.json" },
-      { "id": "amforth-forth", "aliases": ["AmForth Forth", "Forth", "amforth-forth"], "extensions": [".f", ".fr", ".frt", ".fth", ".4th", ".forth"], "configuration": "./forth-language-configuration.json" }
+      { "id": "amforth-arm-asm", "aliases": ["AmForth ARM Assembly", "amforth-arm-asm"], "configuration": "./languages/arm.configuration.json" },
+      { "id": "amforth-rv-asm", "aliases": ["AmForth RISC-V Assembly", "amforth-rv-asm"], "configuration": "./languages/riscv.configuration.json" },
+      { "id": "amforth-forth", "aliases": ["AmForth Forth", "Forth", "amforth-forth"], "extensions": [".f", ".fr", ".frt", ".fth", ".4th", ".forth"], "configuration": "./languages/forth.configuration.json" }
     ],
     "grammars": [
       { "language": "amforth-arm-asm", "scopeName": "source.amforth.arm", "path": "./syntaxes/arm.tmLanguage.json" },
