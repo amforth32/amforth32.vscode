@@ -307,7 +307,7 @@ function parseForthToc(contents) {
     const signature = signatureMatch ? signatureMatch[1].trim() : '';
     const description = signatureMatch ? signatureMatch[2].trim() : comment;
     const word = definition[1];
-    const entry = { word, signature, description };
+    const entry = { word, type: originalLine.match(/^\s*([A-Za-z_]+)/)?.[1]?.toUpperCase() || '', signature, description };
     const key = word.toLowerCase();
     const previous = words.get(key);
     const completeness = value => Number(!!value.signature) + Number(!!value.description);
@@ -370,15 +370,42 @@ function makeForthProvider(context) {
       if (entry.description) markdown.appendMarkdown(`\n\n${entry.description}`);
       markdown.isTrusted = false;
       return new vscode.Hover(markdown, range);
+    },
+    async provideCompletionItems(document, position) {
+      const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
+      const prefix = range
+        ? document.getText(new vscode.Range(range.start, position)).toLowerCase()
+        : '';
+      const entries = [...(await getWords()).values()]
+        .filter(entry => entry.word.toLowerCase().startsWith(prefix))
+        .sort((a, b) => a.word.localeCompare(b.word));
+      return entries.map(entry => {
+        let kind = vscode.CompletionItemKind.Function;
+        if (/^(?:ENV_)?CONSTANT$/.test(entry.type)) kind = vscode.CompletionItemKind.Constant;
+        else if (/^(?:D|N)?VARIABLE$|^(?:D)?VALUE$|^USER$/.test(entry.type)) kind = vscode.CompletionItemKind.Variable;
+        else if (/^(?:CODE)?ALIAS$/.test(entry.type)) kind = vscode.CompletionItemKind.Reference;
+        const item = new vscode.CompletionItem(entry.word, kind);
+        item.filterText = entry.word;
+        item.range = range || new vscode.Range(position, position);
+        if (entry.signature) item.detail = entry.signature;
+        if (entry.description) item.documentation = entry.description;
+        return item;
+      });
     }
   };
 }
 
 function activate(context) {
+  const forthProvider = makeForthProvider(context);
   context.subscriptions.push(
     vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM')),
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V')),
-    vscode.languages.registerHoverProvider('amforth-forth', makeForthProvider(context))
+    vscode.languages.registerHoverProvider('amforth-forth', forthProvider),
+    vscode.languages.registerCompletionItemProvider(
+      'amforth-forth',
+      forthProvider,
+      '?', '+', '-', '*', '/', '!', '@', '<', '>', '=', '.', '$', '#'
+    )
   );
 }
 
