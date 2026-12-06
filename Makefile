@@ -1,5 +1,6 @@
 CODE ?= code
-VSCE ?= npx --yes @vscode/vsce
+# vsce 4.x requires Node 22; pin the Node 20+ compatible 3.x line.
+VSCE ?= npx --yes @vscode/vsce@3.9.2
 VERSION := $(shell node -p "require('./package.json').version")
 VSIX := build/amforth-asm-help-$(VERSION).vsix
 
@@ -10,6 +11,7 @@ help:
 	@printf '%s\n' 'Targets:' '  make vsix     Package the extension as $(VSIX)' '  make install  Package and install it in VS Code' '  make clean    Remove the generated VSIX'
 
 vsix:
+	mkdir -p build
 	$(VSCE) package --out "$(VSIX)"
 
 install: vsix
