@@ -1,87 +1,58 @@
 # amforth32 Forth and ARM/RISC-V Assembly
 
-VS Code extension for Forth and GNU-style assembly used by [amforth32](https://github.com/amforth32/amforth32).
+VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, hover help, and dictionary navigation; it does not assemble or run source files.
 
-## Assembler
+## Languages and file assignment
 
-Assembler language is assigned to files whose extensions are listed in `amforth32.defaultAssemblerExtensions`. The assignment is based on their path:
+The extension contributes three language modes: **AmForth ARM Assembly**, **AmForth RISC-V Assembly**, and **AmForth Forth**. It assigns modes to local files when they are opened, including files already open when the extension activates.
 
-* files under `arm/` directory use ARM, 
-* files under `rv/` directory use RISC-V. 
-* for other files `amforth32.defaultAssemblerLanguage` selects `arm` or `riscv` (default: `arm`)
+Forth files are selected by the `amforth32.forthFileExtensions` setting. The default extensions are `.f`, `.fr`, `.frt`, `.fth`, `.4th`, and `.forth`.
 
-The assembler extension list defaults to `[".s", ".S", ".inc", ".K", ".k"]`. Include the leading dot in the extension list; matching is case-sensitive.
+Assembler files are selected by `amforth32.defaultAssemblerExtensions`, which defaults to `.s`, `.S`, `.inc`, `.K`, and `.k`. Files in a path containing an `arm/` or `rv/` directory use that architecture. Other matching files use `amforth32.defaultAssemblerLanguage`, which defaults to `arm`; set it to `riscv` to select RISC-V or `none` to leave the language unchanged. The nearest matching `arm/` or `rv/` path segment takes precedence.
 
-AmForth VM register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, `DBG`) show their architecture-specific mapping in hover and operand completions.
+Extension matching is case-sensitive. Include the leading dot in extension settings. For example, add `.asm` to `amforth32.defaultAssemblerExtensions` to assign `.asm` files too.
 
-AmForth macros are collected from workspace macros.inc files and handled as "functions" for highlighting and completion purposes.
-
-AmForth symbols are collected from the `amforth.sym` files and provide hover help and completion in assembler operands.
-
-## Forth
-
-Forth language is assigned to files whose extensions are listed in`amforth32.forthFileExtensions`. The extension list defaults to `[".f", ".fr", ".frt", ".fth", ".4th", ".forth"]`. Include the leading dot in the extension list; matching is case-sensitive.
-
-Assembler symbols are also allowed in Forth files after the special `symbol` word; same `amforth.sym` based symbol set is available there.
-
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `amforth32.defaultAssemblerLanguage` | `arm` | Fallback architecture for matching assembler files outside `arm/` and `rv/` paths: `arm`, `riscv`, or `none`. |
+| `amforth32.defaultAssemblerExtensions` | `[".s", ".S", ".inc", ".K", ".k"]` | Case-sensitive assembler filename suffixes, each including its leading dot. |
+| `amforth32.forthFileExtensions` | `[".f", ".fr", ".frt", ".fth", ".4th", ".forth"]` | Case-sensitive Forth filename suffixes, each including its leading dot. |
 
 ## Syntax highlighting
 
-ARM source highlights Cortex-M3 Thumb/Thumb-2 instructions; RISC-V highlights RV32I, common RV32M/Zicsr instructions. Both highlight registers, directives, numbers, labels and comments.
-In the RISC-V sources the Forth register mapping is displayed as an inlay next to the native register.
+ARM highlighting covers Cortex-M3 Thumb and Thumb-2 instructions. RISC-V highlighting covers RV32I and common RV32M/Zicsr instructions. Both grammars recognize registers, directives, numbers, labels, comments, and strings. Forth highlighting covers definitions, control and core words, strings, numbers, and comments. AmForth macros discovered in the workspace are also highlighted in assembly.
 
-Forth highlights definitions, control words, common core words, strings, numbers and comments.
+The language modes provide architecture-appropriate line and block comments, bracket matching, and automatic closing pairs. In RISC-V assembly, inlay hints annotate native registers used by the Forth engine with their Forth aliases (for example, `s3` is followed by the hint `/TOS`).
 
+## Completions and hover help
 
-## Completion
+Assembly completions include supported instructions, directives with syntax and descriptions, registers in operand positions, and labels for branch targets. RISC-V completion accepts Forth register aliases and inserts the corresponding native register name. AmForth register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, and `DBG`) show their architecture-specific mapping in hover help and operand completions.
 
-ARM and RISC-V assembly completion suggests
+Macros declared in workspace `macros.inc` files are available for assembly completion and hover help. Their declaration arguments and nearby comment description are shown when available. Files under `arm/` and `rv/` contribute to the matching architecture's macro set; a macro from `core/macros.inc` can serve as a shared definition.
 
-* supported instructions
-* assembler directives with syntax and descriptions
-* registers in operand positions
-* and labels for branch targets
+The extension reads generated workspace data when present:
 
-RISC-V completion inserts the native register name when a Forth register name is typed/selected.
+* Forth dictionary entries come from the nearest `build/amforth.toc` (or `amforth.toc`) at or above the source file, without searching above that VS Code workspace folder. Sources with no nearby TOC use the first alphabetically located TOC in the workspace as a fallback. Forth completion shows the word's stack effect and description when provided; hover shows those details and its TOC source location.
+* Assembler symbols come from the nearest `build/amforth.sym` at or above the source file. They provide hover details and operand completions. In Forth, symbols can be completed and hovered after the special `symbol` word.
+* Macros are discovered from `macros.inc` files in the workspace.
 
-Forth word completions use the nearest `build/amforth.toc` file, shared core files pick the first available TOC; suggestions include the word's stack effect and description.
+Hover shows instruction descriptions and formats, directive syntax and help, Forth register mappings, macro declarations and comments, assembler symbol details, or Forth dictionary information as applicable.
 
+## Go to Definition
 
-## Hover Help
-
-Assembler
-
-* instruction shows its description, instruction format and addressing modes.
-* forth register shows its mapping and description 
-* directive shows the syntax and help.
-* macro shows its definition and comment
-* ymbol shows its details and source location.
-
-Hover on a Forth word shows its stack-effect signature, description, and source location from `amforth.toc`.
-
-## Go to Definition (F12 or Ctrl/Cmd-click)
-
-Generated word symbols, `XT_`, `VE_`, `PFA_`, or `_` support jumping to the source location provided by the `.toc` file.
-Similarly Forth words also support jumping to the TOC source location.
-
+Press **F12** or use **Ctrl/Cmd-click** on Forth words and generated dictionary labels in Forth or assembly files. The extension resolves dictionary names and generated labels such as `XT_`, `VE_`, `PFA_`, and `_` forms to the source location recorded in the TOC.
 
 ## Installing
 
-To package it for installation, run `make vsix`, then install the generated `.vsix` with **Extensions: Install from VSIX...**. No runtime dependency is required.
-To update the extension just reinstall it from an updated vsix file.
+Run `make vsix` to create `build/amforth-asm-help-<version>.vsix`, then install it in VS Code with **Extensions: Install from VSIX...**. To replace an installed version, package the updated extension and install the new VSIX.
 
+The Makefile uses `npx` and the pinned `@vscode/vsce` 3.9.2 packaging tool; packaging may download that tool if it is not cached. You can also run `make install` to package and install with the `code` command, or `make clean` to remove the generated VSIX. Set `CODE` if your VS Code command is named differently (for example, `make install CODE=code-insiders`).
 
 ## Developing
 
-1. Press **F5** to launch an Extension Development Host.
-2. Select the amforth32 workspace to work with.
+1. Open this project in VS Code and press **F5** to launch an Extension Development Host.
+2. Open an amforth32 workspace in that host.
+3. In a Forth file, type a word prefix or press **Ctrl+Space** to see dictionary completions; hover a word for TOC help. In an `arm/` or `rv/` assembly file, type an instruction, directive, or operand prefix to see completions.
+4. Check the **Extension Host** output channel for extension issues.
 
-Open a Forth file, type a word prefix or press **Ctrl+Space** to see dictionary completions, and hover a word for TOC help.
-In `arm/` or `rv/` assembly, type an instruction prefix, a directive prefix, or an operand to get completions.
-
-Look at `Extension Host` output for issues.
-
-
-## References
-
-* [TextMate syntax and styling guide](doc/textmate-syntax-and-styling.md)
+Run `make` to list the available Make targets. See [TextMate syntax and styling](doc/textmate-syntax-and-styling.md) for grammar scope and theme guidance.
