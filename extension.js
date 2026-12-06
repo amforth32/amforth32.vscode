@@ -290,10 +290,95 @@ function instructionDetails(token, architecture) {
   return undefined;
 }
 
+function parseForthToc(contents) {
+  const words = new Map();
+  for (const originalLine of contents.split(/\r?\n/)) {
+    const definition = originalLine.match(/^\s*[A-Za-z_]+\s+"([^"]+)"/);
+    if (!definition) continue;
+
+    let line = originalLine;
+    const sourceMarker = line.lastIndexOf(' @ ');
+    if (sourceMarker >= 0) line = line.slice(0, sourceMarker);
+
+    const blockComment = line.match(/\/\*\s*(.*?)\s*\*\//);
+    const hashComment = blockComment ? undefined : line.match(/\s#\s*(.*)$/);
+    const comment = blockComment ? blockComment[1].trim() : hashComment ? hashComment[1].trim() : '';
+    const signatureMatch = comment.match(/^((?:\([^)]*\)\s*)+)(.*)$/);
+    const signature = signatureMatch ? signatureMatch[1].trim() : '';
+    const description = signatureMatch ? signatureMatch[2].trim() : comment;
+    const word = definition[1];
+    const entry = { word, signature, description };
+    const key = word.toLowerCase();
+    const previous = words.get(key);
+    const completeness = value => Number(!!value.signature) + Number(!!value.description);
+    if (!previous || completeness(entry) > completeness(previous)) words.set(key, entry);
+  }
+  return words;
+}
+
+function makeForthProvider(context) {
+  const tocGlob = '**/[aA][mM][fF][oO][rR][tT][hH].[tT][oO][cC]';
+  let cachedWords;
+  let loading;
+  const invalidate = () => {
+    cachedWords = undefined;
+    loading = undefined;
+  };
+  const watcher = vscode.workspace.createFileSystemWatcher(tocGlob);
+  watcher.onDidCreate(invalidate);
+  watcher.onDidChange(invalidate);
+  watcher.onDidDelete(invalidate);
+  context.subscriptions.push(watcher);
+
+  async function getWords() {
+    if (cachedWords) return cachedWords;
+    if (!loading) {
+      loading = (async () => {
+        const files = await vscode.workspace.findFiles(tocGlob, '**/{.git,node_modules}/**');
+        const merged = new Map();
+        for (const uri of files.sort((a, b) => a.fsPath.localeCompare(b.fsPath))) {
+          try {
+            const contents = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+            for (const [key, entry] of parseForthToc(contents)) {
+              const previous = merged.get(key);
+              const score = value => Number(!!value.signature) + Number(!!value.description);
+              if (!previous || score(entry) > score(previous)) merged.set(key, entry);
+            }
+          } catch {
+            // Ignore a TOC that disappears or cannot be read while the workspace is changing.
+          }
+        }
+        cachedWords = merged;
+        return cachedWords;
+      })().catch(error => {
+        loading = undefined;
+        throw error;
+      });
+    }
+    return loading;
+  }
+
+  return {
+    async provideHover(document, position) {
+      const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
+      if (!range) return;
+      const entry = (await getWords()).get(document.getText(range).toLowerCase());
+      if (!entry) return;
+      const markdown = new vscode.MarkdownString();
+      markdown.appendMarkdown(`**${entry.word}**`);
+      if (entry.signature) markdown.appendMarkdown(`  \n\`${entry.signature}\``);
+      if (entry.description) markdown.appendMarkdown(`\n\n${entry.description}`);
+      markdown.isTrusted = false;
+      return new vscode.Hover(markdown, range);
+    }
+  };
+}
+
 function activate(context) {
   context.subscriptions.push(
     vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(arm, 'ARM')),
-    vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V'))
+    vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V')),
+    vscode.languages.registerHoverProvider('amforth-forth', makeForthProvider(context))
   );
 }
 
