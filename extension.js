@@ -448,7 +448,7 @@ function makeSymbolProvider(context) {
   };
 }
 
-function makeForthProvider(context) {
+function makeForthProvider(context, symbolProvider) {
   const tocGlob = '**/[aA][mM][fF][oO][rR][tT][hH].[tT][oO][cC]';
   let cachedWords;
   let loading;
@@ -494,6 +494,18 @@ function makeForthProvider(context) {
     async provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
       if (!range) return;
+      const beforeToken = document.lineAt(range.start.line).text.slice(0, range.start.character);
+      if (/(?:^|\s)symbol\s+$/i.test(beforeToken)) {
+        const entry = (await symbolProvider.getSymbols(document)).get(document.getText(range).toLowerCase());
+        if (entry) {
+          const markdown = new vscode.MarkdownString();
+          markdown.appendMarkdown(`**${entry.name}** · AmForth assembler symbol`);
+          markdown.appendCodeblock(`Address: ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}\nSection: ${entry.section}\nSize: ${entry.size.startsWith('0x') ? entry.size : `0x${entry.size}`}\nFlags: ${entry.flags}`, 'text');
+          markdown.appendMarkdown('\n\nResolved for transpilation by `symbol`.');
+          markdown.isTrusted = false;
+          return new vscode.Hover(markdown, range);
+        }
+      }
       const entry = (await getWords()).get(document.getText(range).toLowerCase());
       if (!entry) return;
       const markdown = new vscode.MarkdownString();
@@ -504,6 +516,30 @@ function makeForthProvider(context) {
       return new vscode.Hover(markdown, range);
     },
     async provideCompletionItems(document, position) {
+      const line = document.lineAt(position.line).text;
+      const beforeCursor = line.slice(0, position.character);
+      const symbolContext = beforeCursor.match(/(?:^|\s)symbol\s+([A-Za-z_.$][\w.$]*)?$/i);
+      if (symbolContext) {
+        const prefix = symbolContext[1] || '';
+        const range = prefix
+          ? new vscode.Range(position.line, position.character - prefix.length, position.line, position.character)
+          : new vscode.Range(position, position);
+        const lowerPrefix = prefix.toLowerCase();
+        return [...(await symbolProvider.getSymbols(document)).values()]
+          .filter(entry => {
+            const name = entry.name.toLowerCase();
+            return name.startsWith(lowerPrefix) || (name.startsWith('xt_') && name.slice(3).startsWith(lowerPrefix));
+          })
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map(entry => {
+            const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.Constant);
+            item.filterText = `${entry.name} ${entry.name.replace(/^XT_/i, '')}`;
+            item.range = range;
+            item.detail = `${entry.section} · ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}`;
+            item.documentation = 'AmForth assembler symbol used during transpilation.';
+            return item;
+          });
+      }
       const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
       const prefix = range
         ? document.getText(new vscode.Range(range.start, position)).toLowerCase()
@@ -852,8 +888,8 @@ function makeRvForthRegisterInlayProvider() {
 }
 
 function activate(context) {
-  const forthProvider = makeForthProvider(context);
   const symbolProvider = makeSymbolProvider(context);
+  const forthProvider = makeForthProvider(context, symbolProvider);
   const armCompletions = makeAssemblyCompletionProvider(arm, 'ARM', symbolProvider);
   const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V', symbolProvider);
   const armMacros = makeMacroProvider(context, 'ARM');
@@ -878,6 +914,7 @@ function activate(context) {
     vscode.languages.registerCompletionItemProvider(
       'amforth-forth',
       forthProvider,
+      ' ', ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_',
       '?', '+', '-', '*', '/', '!', '@', '<', '>', '=', '.', '$', '#'
     )
   );

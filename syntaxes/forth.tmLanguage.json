@@ -8,6 +8,9 @@
       "include": "#strings"
     },
     {
+      "include": "#assemblerSymbols"
+    },
+    {
       "include": "#definitions"
     },
     {
@@ -27,6 +30,19 @@
     }
   ],
   "repository": {
+    "assemblerSymbols": {
+      "patterns": [
+        {
+          "name": "meta.transpilation.assembler-symbol.forth",
+          "match": "(?i)(?<!\\S)(symbol)(\\s+)([^\\s()]+)(?:\\s+(execute)(?!\\S))?",
+          "captures": {
+            "1": { "name": "keyword.control.transpile.forth" },
+            "3": { "name": "constant.other.assembler-symbol.forth" },
+            "4": { "name": "keyword.other.transpile.forth" }
+          }
+        }
+      ]
+    },
     "comments": {
       "patterns": [
         {

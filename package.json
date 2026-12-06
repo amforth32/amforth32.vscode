@@ -24,6 +24,9 @@
       "//editor.tokenColorCustomizations": {
         "textMateRules": [
           { "scope": "source.amforth.forth keyword.control.forth", "settings": { "foreground": "#c586c0", "fontStyle": "bold" } },
+          { "scope": "source.amforth.forth keyword.control.transpile.forth", "settings": { "foreground": "#d7ba7d", "fontStyle": "bold" } },
+          { "scope": "source.amforth.forth constant.other.assembler-symbol.forth", "settings": { "foreground": "#f48771", "fontStyle": "bold" } },
+          { "scope": "source.amforth.forth keyword.other.transpile.forth", "settings": { "foreground": "#d7ba7d", "fontStyle": "italic" } },
           { "scope": "source.amforth.forth keyword.other.forth", "settings": { "foreground": "#569cd6" } },
           { "scope": "source.amforth.forth storage.type.forth", "settings": { "foreground": "#4ec9b0" } },
           { "scope": "source.amforth.forth entity.name.function.forth", "settings": { "foreground": "#dcdcaa", "fontStyle": "bold" } },

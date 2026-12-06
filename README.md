@@ -9,7 +9,7 @@ VS Code extension for Forth and GNU-style assembly used by amforth32 repository.
 - ARM and RISC-V assembly completion suggests supported instructions, assembler directives with syntax and descriptions, registers in operand positions, and labels for branch targets. Hovering over a listed directive shows the same syntax and help.
 - AmForth VM register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, `DBG`) show their architecture-specific mapping in hover and operand completions; RISC-V completion inserts the native register name. The Forth register mapping is also displayed as an inlay next to the native register in the RISC-V sources.
 - AmForth macros are also collected from workspace macros.inc files and handled as "functions" for highlighting and completion purposes.
-- AmForth symbols are collected from the `amforth.sym` files and provide hover help and completion.
+- AmForth symbols are collected from the `amforth.sym` files and provide hover help and completion in both assembler operands and after the special `symbol` word in Forth.
 - Hover a Forth word to see its stack-effect signature and description from `amforth.TOC` files in the workspace.
 - Hover an assembly instruction for its description, instruction format and addressing modes.
 
@@ -25,6 +25,3 @@ The architecture is selected from the source tree path. The contributed file ass
 
 To package it for installation, run `make vsix`, then install the generated `.vsix` with **Extensions: Install from VSIX...**. No runtime dependency is required.
 
-## TODO
-
-* symbol intellisense
