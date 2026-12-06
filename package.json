@@ -63,6 +63,12 @@
           "enumDescriptions": ["Do not assign a language automatically.", "Use AmForth ARM Assembly.", "Use AmForth RISC-V Assembly."],
           "default": "none",
           "description": "Default language for .s, .S, .inc, .K, and .k assembler files outside arm/ and rv/ directories."
+        },
+        "amforth32.defaultAssemblerExtensions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [".s", ".S", ".inc", ".K", ".k"],
+          "description": "File extensions eligible for the default assembler language. Include the leading dot; matching is case-sensitive."
         }
       }
     }

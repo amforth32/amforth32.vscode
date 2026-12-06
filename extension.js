@@ -893,16 +893,23 @@ function activate(context) {
     const filename = document.uri.fsPath;
     const segments = filename.split(path.sep).filter(Boolean);
     if (segments.includes('arm') || segments.includes('rv')) return;
-    if (!/\.(?:s|S|inc|K|k)$/.test(filename)) return;
 
-    const setting = vscode.workspace.getConfiguration('amforth32').get('defaultAssemblerLanguage', 'none');
+    const configuration = vscode.workspace.getConfiguration('amforth32');
+    const extensions = configuration.get('defaultAssemblerExtensions', ['.s', '.S', '.inc', '.K', '.k']);
+    const basename = path.basename(filename);
+    if (!Array.isArray(extensions) || !extensions.some(extension =>
+      typeof extension === 'string' && extension.startsWith('.') && !extension.includes('/') && basename.endsWith(extension)
+    )) return;
+
+    const setting = configuration.get('defaultAssemblerLanguage', 'none');
     const languageId = setting === 'arm' ? 'amforth-arm-asm' : setting === 'riscv' ? 'amforth-rv-asm' : undefined;
     if (languageId) vscode.languages.setTextDocumentLanguage(document, languageId);
   };
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument(assignDefaultAssemblerLanguage),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('amforth32.defaultAssemblerLanguage')) {
+      if (event.affectsConfiguration('amforth32.defaultAssemblerLanguage') ||
+          event.affectsConfiguration('amforth32.defaultAssemblerExtensions')) {
         vscode.workspace.textDocuments.forEach(assignDefaultAssemblerLanguage);
       }
     })
