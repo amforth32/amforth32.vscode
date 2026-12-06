@@ -12,15 +12,17 @@ The extension assigns an assembler language to files whose extensions are listed
 - AmForth macros are also collected from workspace macros.inc files and handled as "functions" for highlighting and completion purposes.
 - AmForth symbols are collected from the `amforth.sym` files and provide hover help and completion in both assembler operands.
 - Hover an assembly instruction for its description, instruction format and addressing modes.
+- Use **Go to Definition** (F12 or Ctrl/Cmd-click) on word generated `XT_`, `VE_`, `PFA_`, or `_` symbol to jump to the TOC source location.
 
 ## Forth
 
 `amforth32.forthFileExtensions` controls which files use Forth and defaults to `[".f", ".fr", ".frt", ".fth", ".4th", ".forth"]`. Include the leading dot in the extension list; matching is case-sensitive.
 
 - Highlighting for definitions, control words, common core words, strings, numbers and comments.
-- Forth word completions are loaded from workspace `amforth.TOC` files; suggestions include the word's stack effect and description.
+- Forth word completions use the nearest `build/amforth.toc` file, with a workspace-wide TOC fallback for shared sources; suggestions include the word's stack effect and description.
 - Assembler symbols are also allowed in Forth files after the special `symbol` word, so the same `amforth.sym` based symbol set is available there.
-- Hover a Forth word to see its stack-effect signature and description from `amforth.TOC` files in the workspace.
+- Hover a Forth word to see its stack-effect signature, description, and source location from `amforth.toc`.
+- Use **Go to Definition** (F12 or Ctrl/Cmd-click) on a Forth word to jump to the TOC source location.
 
 
 ## Developing

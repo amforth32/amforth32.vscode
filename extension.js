@@ -348,7 +348,7 @@ function instructionDetails(token, architecture) {
   return undefined;
 }
 
-function parseForthToc(contents) {
+function parseForthToc(contents, tocUri) {
   const words = new Map();
   for (const originalLine of contents.split(/\r?\n/)) {
     const definition = originalLine.match(/^\s*[A-Za-z_]+\s+"([^"]+)"/);
@@ -356,7 +356,27 @@ function parseForthToc(contents) {
 
     let line = originalLine;
     const sourceMarker = line.lastIndexOf(' @ ');
-    if (sourceMarker >= 0) line = line.slice(0, sourceMarker);
+    let location;
+    if (sourceMarker >= 0) {
+      const locationText = line.slice(sourceMarker + 3).trim();
+      line = line.slice(0, sourceMarker);
+      // TOC rows end with `@ path:line[:column]`. Convert VS Code's 1-based
+      // line and column values to the 0-based Position expected by the API.
+      const match = locationText.match(/^(.*):(\d+)(?::(\d+))?$/);
+      if (match && tocUri) {
+        // Generated TOCs live under build/, but their source paths are
+        // firmware-root-relative (for example `rv/words/plus.s:3`). Resolve
+        // against the workspace folder so navigation lands on the source.
+        const workspaceFolder = vscode.workspace.getWorkspaceFolder(tocUri);
+        const sourcePath = path.isAbsolute(match[1])
+          ? match[1]
+          : path.resolve(workspaceFolder?.uri.fsPath || path.dirname(tocUri.fsPath), match[1]);
+        location = new vscode.Location(
+          vscode.Uri.file(sourcePath),
+          new vscode.Position(Math.max(0, Number(match[2]) - 1), Math.max(0, Number(match[3] || 1) - 1))
+        );
+      }
+    }
 
     const blockComment = line.match(/\/\*\s*(.*?)\s*\*\//);
     const hashComment = blockComment ? undefined : line.match(/\s#\s*(.*)$/);
@@ -365,7 +385,10 @@ function parseForthToc(contents) {
     const signature = signatureMatch ? signatureMatch[1].trim() : '';
     const description = signatureMatch ? signatureMatch[2].trim() : comment;
     const word = definition[1];
-    const entry = { word, type: originalLine.match(/^\s*([A-Za-z_]+)/)?.[1]?.toUpperCase() || '', signature, description };
+    // The symbol is the first field after the word and comma. Match the
+    // original row because comments may appear before `@ path:line`.
+    const symbol = originalLine.match(/,\s*([^\s,@]+)/)?.[1];
+    const entry = { word, symbol, location, tocUri, type: originalLine.match(/^\s*([A-Za-z_]+)/)?.[1]?.toUpperCase() || '', signature, description };
     const key = word.toLowerCase();
     const previous = words.get(key);
     const completeness = value => Number(!!value.signature) + Number(!!value.description);
@@ -455,14 +478,29 @@ function makeSymbolProvider(context) {
 }
 
 function makeForthProvider(context, symbolProvider) {
-  // Forth dictionary entries come from workspace TOCs rather than a bundled
-  // dictionary; one merged, invalidatable cache serves hover and completion.
-  const tocGlob = '**/[aA][mM][fF][oO][rR][tT][hH].[tT][oO][cC]';
-  let cachedWords;
-  let loading;
-  const invalidate = () => {
-    cachedWords = undefined;
-    loading = undefined;
+  // Prefer the nearest generated TOC so board-specific files use their own
+  // dictionary. If a shared source has no ancestor build directory, fall back
+  // to one workspace TOC below; its shared-word locations are still useful.
+  const tocGlob = '**/amforth.toc';
+  // Cache layout:
+  // - cachedWords: TOC fsPath -> parsed word Map, reused by hover/completion/F12.
+  // - loading: TOC fsPath -> in-flight read/parse Promise, shared by concurrent requests.
+  // - nearestTocCache: source directory -> nearest TOC URI; the workspace-root
+  //   entry also stores the shared-source fallback URI (or its in-flight search).
+  // - lookupCache: parsed word Map -> alias-name index used by hover and F12.
+  const cachedWords = new Map();
+  const loading = new Map();
+  const nearestTocCache = new Map();
+  const lookupCache = new WeakMap();
+  const invalidate = uri => {
+    if (uri) {
+      // Drop both a completed parse and an in-flight parse for the changed TOC.
+      cachedWords.delete(uri.fsPath);
+      loading.delete(uri.fsPath);
+    }
+    // A newly created/deleted TOC can change which file is nearest for many
+    // directories, so invalidate path decisions and the shared fallback too.
+    nearestTocCache.clear();
   };
   const watcher = vscode.workspace.createFileSystemWatcher(tocGlob);
   watcher.onDidCreate(invalidate);
@@ -470,35 +508,119 @@ function makeForthProvider(context, symbolProvider) {
   watcher.onDidDelete(invalidate);
   context.subscriptions.push(watcher);
 
-  async function getWords() {
-    if (cachedWords) return cachedWords;
-    if (!loading) {
-      loading = (async () => {
-        const files = await vscode.workspace.findFiles(tocGlob, '**/{.git,node_modules}/**');
-        const merged = new Map();
-        for (const uri of files.sort((a, b) => a.fsPath.localeCompare(b.fsPath))) {
-          try {
-            const contents = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
-            for (const [key, entry] of parseForthToc(contents)) {
-              const previous = merged.get(key);
-              const score = value => Number(!!value.signature) + Number(!!value.description);
-              if (!previous || score(entry) > score(previous)) merged.set(key, entry);
-            }
-          } catch {
-            // Ignore a TOC that disappears or cannot be read while the workspace is changing.
-          }
-        }
-        cachedWords = merged;
-        return cachedWords;
-      })().catch(error => {
-        loading = undefined;
-        throw error;
-      });
+  async function getWords(document) {
+    const uri = await findNearestTocFile(document);
+    if (!uri) return new Map();
+    const key = uri.fsPath;
+    if (cachedWords.has(key)) return cachedWords.get(key);
+    if (!loading.has(key)) {
+      loading.set(key, vscode.workspace.fs.readFile(uri)
+        .then(bytes => {
+          const words = parseForthToc(Buffer.from(bytes).toString('utf8'), uri);
+          cachedWords.set(key, words);
+          return words;
+        })
+        .catch(() => new Map())
+        .finally(() => loading.delete(key)));
     }
-    return loading;
+    return loading.get(key);
+  }
+
+  async function findNearestTocFile(document) {
+    if (!document.uri || document.uri.scheme !== 'file') return undefined;
+    const startDirectory = path.dirname(document.uri.fsPath);
+    if (nearestTocCache.has(startDirectory)) return nearestTocCache.get(startDirectory) || undefined;
+    const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+    // Do not walk above this workspace: an unrelated parent project may have
+    // its own TOC and must not override the firmware tree being edited.
+    const boundary = workspaceFolder?.uri.fsPath;
+    let directory = startDirectory;
+    const visitedDirectories = [];
+    while (true) {
+      visitedDirectories.push(directory);
+      // In current builds the TOC sits in this directory's build/ folder.
+      // Also accept a TOC directly beside the source tree for older layouts.
+      for (const relativePath of ['build/amforth.toc', 'amforth.toc']) {
+        const candidate = vscode.Uri.file(path.join(directory, relativePath));
+        try {
+          await vscode.workspace.fs.stat(candidate);
+          // Every directory visited so far has this same nearest match. The
+          // watcher clears these cached answers if a TOC later changes.
+          for (const visited of visitedDirectories) nearestTocCache.set(visited, candidate);
+          return candidate;
+        } catch { /* Try the next supported TOC location. */ }
+      }
+      if (directory === boundary) break;
+      const parent = path.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+    // Shared sources have no ancestor build. Store the fallback search under
+    // the workspace root in the same cache, then associate each visited source
+    // directory with the selected TOC so later requests avoid another search.
+    const fallbackKey = boundary || path.parse(startDirectory).root;
+    let fallback = nearestTocCache.get(fallbackKey);
+    if (!nearestTocCache.has(fallbackKey)) {
+      fallback = vscode.workspace.findFiles(tocGlob, '**/{.git,node_modules}/**')
+        .then(files => files.sort((a, b) => a.fsPath.localeCompare(b.fsPath))[0] || null)
+        .catch(() => null);
+      nearestTocCache.set(fallbackKey, fallback);
+    }
+    const fallbackUri = await fallback;
+    // A TOC watcher may have cleared this in-flight result while findFiles ran.
+    if (nearestTocCache.get(fallbackKey) === fallback) {
+      nearestTocCache.set(fallbackKey, fallbackUri);
+      for (const visited of visitedDirectories) nearestTocCache.set(visited, fallbackUri);
+    }
+    return fallbackUri || undefined;
+  }
+
+  function namesForEntry(entry) {
+    const names = [entry.word, entry.symbol].filter(Boolean);
+    // TOCs record the base symbol (for example PLUS), while source files refer
+    // to generated labels such as XT_PLUS. Treat all generated forms as aliases
+    // for the same word so Forth and assembler navigation share one location.
+    for (const name of [...names]) {
+      const base = name.replace(/^(?:XT|VE|PFA)_|^_/i, '');
+      if (base) names.push(`XT_${base}`, `VE_${base}`, `PFA_${base}`, `_${base}`);
+    }
+    return names;
+  }
+
+  async function findTocEntry(document, token) {
+    const words = await getWords(document);
+    let index = lookupCache.get(words);
+    if (!index) {
+      // Build a reverse index once per parsed TOC. Hover and F12 can then find
+      // either the word or any generated label by direct map lookup.
+      index = new Map();
+      for (const entry of words.values()) {
+        for (const name of namesForEntry(entry)) {
+          if (!index.has(name.toLowerCase())) index.set(name.toLowerCase(), entry);
+        }
+      }
+      lookupCache.set(words, index);
+    }
+    return index.get(token.toLowerCase());
+  }
+
+  function appendTocLocation(markdown, entry) {
+    if (!entry?.location) return;
+    const { uri, range } = entry.location;
+    const workspaceFolder = entry.tocUri && vscode.workspace.getWorkspaceFolder(entry.tocUri);
+    const basePath = workspaceFolder?.uri.fsPath || (entry.tocUri ? path.dirname(entry.tocUri.fsPath) : path.dirname(uri.fsPath));
+    const relativePath = path.relative(basePath, uri.fsPath);
+    markdown.appendMarkdown(`\n\nSource: \`${relativePath}:${range.start.line + 1}\``);
   }
 
   return {
+    async provideDefinition(document, position) {
+      const range = document.getWordRangeAtPosition(position, /[A-Za-z_.$][\w.$]*/);
+      if (!range) return;
+      const token = document.getText(range).toLowerCase();
+      const entry = await findTocEntry(document, token);
+      return entry?.location;
+    },
     async provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
       if (!range) return;
@@ -510,16 +632,19 @@ function makeForthProvider(context, symbolProvider) {
           markdown.appendMarkdown(`**${entry.name}** · AmForth assembler symbol`);
           markdown.appendCodeblock(`Address: ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}\nSection: ${entry.section}\nSize: ${entry.size.startsWith('0x') ? entry.size : `0x${entry.size}`}\nFlags: ${entry.flags}`, 'text');
           markdown.appendMarkdown('\n\nResolved for transpilation by `symbol`.');
+          appendTocLocation(markdown, await findTocEntry(document, entry.name));
           markdown.isTrusted = false;
           return new vscode.Hover(markdown, range);
         }
       }
-      const entry = (await getWords()).get(document.getText(range).toLowerCase());
+      const token = document.getText(range);
+      const entry = await findTocEntry(document, token) || (await getWords(document)).get(token.toLowerCase());
       if (!entry) return;
       const markdown = new vscode.MarkdownString();
       markdown.appendMarkdown(`**${entry.word}**`);
       if (entry.signature) markdown.appendMarkdown(`  \n\`${entry.signature}\``);
       if (entry.description) markdown.appendMarkdown(`\n\n${entry.description}`);
+      appendTocLocation(markdown, entry);
       markdown.isTrusted = false;
       return new vscode.Hover(markdown, range);
     },
@@ -552,7 +677,7 @@ function makeForthProvider(context, symbolProvider) {
       const prefix = range
         ? document.getText(new vscode.Range(range.start, position)).toLowerCase()
         : '';
-      const entries = [...(await getWords()).values()]
+      const entries = [...(await getWords(document)).values()]
         .filter(entry => entry.word.toLowerCase().startsWith(prefix))
         .sort((a, b) => a.word.localeCompare(b.word));
       return entries.map(entry => {
@@ -969,12 +1094,17 @@ function activate(context) {
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rv, 'RISC-V', rvForthRegisterHovers, assemblyDirectives['RISC-V'])),
     vscode.languages.registerHoverProvider('amforth-arm-asm', symbolProvider),
     vscode.languages.registerHoverProvider('amforth-rv-asm', symbolProvider),
+    vscode.languages.registerHoverProvider('amforth-arm-asm', forthProvider),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', forthProvider),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'),
     vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armCompletions, '.'),
     vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, '.'),
     vscode.languages.registerInlayHintsProvider('amforth-rv-asm', makeRvForthRegisterInlayProvider()),
     vscode.languages.registerHoverProvider('amforth-forth', forthProvider),
+    vscode.languages.registerDefinitionProvider('amforth-forth', forthProvider),
+    vscode.languages.registerDefinitionProvider('amforth-arm-asm', forthProvider),
+    vscode.languages.registerDefinitionProvider('amforth-rv-asm', forthProvider),
     vscode.languages.registerCompletionItemProvider(
       'amforth-forth',
       forthProvider,
