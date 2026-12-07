@@ -8,9 +8,9 @@ The grammar registrations are in `package.json` and point to the files in `synta
 
 | Language | Root scope | Grammar |
 | --- | --- | --- |
-| AmForth Forth | `source.amforth.forth` | `syntaxes/forth.tmLanguage.json` |
-| AmForth ARM Assembly | `source.amforth.arm` | `syntaxes/arm.tmLanguage.json` |
-| AmForth RISC-V Assembly | `source.amforth.riscv` | `syntaxes/riscv.tmLanguage.json` |
+| Forth | `source.amforth.forth` | `syntaxes/forth.tmLanguage.json` |
+| ARM Assembly | `source.amforth.arm` | `syntaxes/arm.tmLanguage.json` |
+| RISC-V Assembly | `source.amforth.riscv` | `syntaxes/riscv.tmLanguage.json` |
 
 The root scope applies throughout a document. Rules in each grammar add more specific scopes to matching text. Common TextMate scope families in these grammars include:
 

@@ -44,7 +44,7 @@
         "amforth32.defaultAssemblerLanguage": {
           "type": "string",
           "enum": ["none", "arm", "riscv"],
-          "enumDescriptions": ["Do not assign a language automatically.", "Use AmForth ARM Assembly.", "Use AmForth RISC-V Assembly."],
+          "enumDescriptions": ["Do not assign a language automatically.", "Use ARM Assembly.", "Use RISC-V Assembly."],
           "default": "arm",
           "description": "Default language for files with configured assembler extensions outside arm/ and rv/ directories. Files under arm/ and rv/ always use their directory's language."
         },

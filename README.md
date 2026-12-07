@@ -5,7 +5,7 @@ VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by
 
 ## Languages and file assignment
 
-The extension contributes three language modes: **AmForth ARM Assembly**, **AmForth RISC-V Assembly**, and **AmForth Forth**. It assigns modes to local files when they are opened, including files already open when the extension activates.
+The extension contributes three language modes: **ARM Assembly**, **RISC-V Assembly**, and **Forth**. It assigns modes to local files when they are opened, including files already open when the extension activates.
 
 Forth files are selected by the `amforth32.forthFileExtensions` setting. The default extensions are `.f`, `.fr`, `.frt`, `.fth`, `.4th`, and `.forth`.
 
@@ -53,8 +53,8 @@ Macros declared in workspace `macros.inc` files are available for assembly compl
 
 The extension reads generated workspace data when present:
 
-* Forth dictionary entries come from the nearest `build/amforth.toc` (or `amforth.toc`) at or above the source file, without searching above that VS Code workspace folder. Sources with no nearby TOC use the first alphabetically located TOC in the workspace as a fallback. 
-* Assembler symbols come from the nearest `build/amforth.sym` at or above the source file. They provide hover details and operand completions. In Forth, symbols can be completed and hovered after the special `symbol` word.
+* Forth dictionary entries come from the nearest `amforth.toc` at or above the source file, without searching above that VS Code workspace folder. Sources with no nearby TOC use the first alphabetically located TOC in the workspace as a fallback. 
+* Assembler symbols come from the nearest `amforth.sym` at or above the source file. They provide hover details and operand completions. In Forth, symbols can be completed and hovered after the special `symbol` word.
 * Macros are discovered from `macros.inc` files in the workspace.
 
 Hover shows instruction descriptions and formats, directive syntax and help, Forth register mappings, macro declarations and comments, assembler symbol details, or Forth dictionary information as applicable.
