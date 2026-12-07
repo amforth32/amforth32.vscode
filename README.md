@@ -2,6 +2,7 @@
 
 VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, hover help, and dictionary navigation; it does not assemble or run source files.
 
+
 ## Languages and file assignment
 
 The extension contributes three language modes: **AmForth ARM Assembly**, **AmForth RISC-V Assembly**, and **AmForth Forth**. It assigns modes to local files when they are opened, including files already open when the extension activates.
@@ -18,35 +19,62 @@ Extension matching is case-sensitive. Include the leading dot in extension setti
 | `amforth32.defaultAssemblerExtensions` | `[".s", ".S", ".inc", ".K", ".k"]` | Case-sensitive assembler filename suffixes, each including its leading dot. |
 | `amforth32.forthFileExtensions` | `[".f", ".fr", ".frt", ".fth", ".4th", ".forth"]` | Case-sensitive Forth filename suffixes, each including its leading dot. |
 
+
 ## Syntax highlighting
 
-ARM highlighting covers Cortex-M3 Thumb and Thumb-2 instructions. RISC-V highlighting covers RV32I and common RV32M/Zicsr instructions. Both grammars recognize registers, directives, numbers, labels, comments, and strings. Forth highlighting covers definitions, control and core words, strings, numbers, and comments. AmForth macros discovered in the workspace are also highlighted in assembly.
+ARM highlighting covers Cortex-M3 Thumb and Thumb-2 instructions. RISC-V highlighting covers RV32I and common RV32M/Zicsr instructions. Both grammars recognize registers, directives, numbers, labels, comments, and strings. AmForth macros discovered in the workspace are also highlighted in assembly.
+
+![hilite-arm](doc/img/hilite-arm.png)
+
+Forth highlighting covers definitions, control and core words, strings, numbers, and comments.
+
+![hilite-forth](doc/img/hilite-forth.png)
 
 The language modes provide architecture-appropriate line and block comments, bracket matching, and automatic closing pairs. In RISC-V assembly, inlay hints annotate native registers used by the Forth engine with their Forth aliases (for example, `s3` is followed by the hint `/TOS`).
 
+![hilite-rv](doc/img/hilite-rv.png)
+
+
 ## Completions and hover help
+
+Forth completion shows the word's stack effect and description when provided; hover shows those details and its TOC source location.
+
+![Completion Forth](doc/img/comp-forth.png)
+
 
 Assembly completions include supported instructions, directives with syntax and descriptions, registers in operand positions, and labels for branch targets. RISC-V completion accepts Forth register aliases and inserts the corresponding native register name. AmForth register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, and `DBG`) show their architecture-specific mapping in hover help and operand completions.
 
+![Completion RISC-V](doc/img/comp-rv.png)
+
 Macros declared in workspace `macros.inc` files are available for assembly completion and hover help. Their declaration arguments and nearby comment description are shown when available. Files under `arm/` and `rv/` contribute to the matching architecture's macro set; a macro from `core/macros.inc` can serve as a shared definition.
+
+![Completion macros](doc/img/comp-macro.png)
+
 
 The extension reads generated workspace data when present:
 
-* Forth dictionary entries come from the nearest `build/amforth.toc` (or `amforth.toc`) at or above the source file, without searching above that VS Code workspace folder. Sources with no nearby TOC use the first alphabetically located TOC in the workspace as a fallback. Forth completion shows the word's stack effect and description when provided; hover shows those details and its TOC source location.
+* Forth dictionary entries come from the nearest `build/amforth.toc` (or `amforth.toc`) at or above the source file, without searching above that VS Code workspace folder. Sources with no nearby TOC use the first alphabetically located TOC in the workspace as a fallback. 
 * Assembler symbols come from the nearest `build/amforth.sym` at or above the source file. They provide hover details and operand completions. In Forth, symbols can be completed and hovered after the special `symbol` word.
 * Macros are discovered from `macros.inc` files in the workspace.
 
 Hover shows instruction descriptions and formats, directive syntax and help, Forth register mappings, macro declarations and comments, assembler symbol details, or Forth dictionary information as applicable.
 
+![Hover ARM](doc/img/hover-arm.png)
+
+
 ## Go to Definition
 
 Press **F12** or use **Ctrl/Cmd-click** on Forth words and generated dictionary labels in Forth or assembly files. The extension resolves dictionary names and generated labels such as `XT_`, `VE_`, `PFA_`, and `_` forms to the source location recorded in the TOC.
+
+![Hover Forth](doc/img/hover-forth.png)
+
 
 ## Installing
 
 Run `make vsix` to create `build/amforth-asm-help-<version>.vsix`, then install it in VS Code with **Extensions: Install from VSIX...**. To replace an installed version, package the updated extension and install the new VSIX.
 
 The Makefile uses `npx` and the pinned `@vscode/vsce` 3.9.2 packaging tool; packaging may download that tool if it is not cached. You can also run `make install` to package and install with the `code` command, or `make clean` to remove the generated VSIX. Set `CODE` if your VS Code command is named differently (for example, `make install CODE=code-insiders`).
+
 
 ## Developing
 
@@ -55,4 +83,6 @@ The Makefile uses `npx` and the pinned `@vscode/vsce` 3.9.2 packaging tool; pack
 3. In a Forth file, type a word prefix or press **Ctrl+Space** to see dictionary completions; hover a word for TOC help. In an `arm/` or `rv/` assembly file, type an instruction, directive, or operand prefix to see completions.
 4. Check the **Extension Host** output channel for extension issues.
 
-Run `make` to list the available Make targets. See [TextMate syntax and styling](doc/textmate-syntax-and-styling.md) for grammar scope and theme guidance.
+Run `make` to list the available Make targets.
+
+See [TextMate syntax and styling](doc/textmate-syntax-and-styling.md) for grammar scope and theme guidance.
