@@ -5,6 +5,10 @@
   "version": "0.1.0",
   "publisher": "local",
   "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/amforth32/amforth32.vscode.git"
+  },
   "engines": { "vscode": "^1.80.0" },
   "categories": ["Programming Languages", "Other"],
   "activationEvents": ["onStartupFinished"],
