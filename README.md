@@ -83,6 +83,20 @@ The Makefile uses `npx` and the pinned `@vscode/vsce` 3.9.2 packaging tool; pack
 3. In a Forth file, type a word prefix or press **Ctrl+Space** to see dictionary completions; hover a word for TOC help. In an `arm/` or `rv/` assembly file, type an instruction, directive, or operand prefix to see completions.
 4. Check the **Extension Host** output channel for extension issues.
 
+### Implementation overview
+
+The extension is a small CommonJS VS Code extension with no runtime dependencies. `package.json` declares the three language IDs, associates each with its grammar and editor configuration, and defines the `amforth32` settings. `extension.js` activates the providers and assigns configured local files to language modes. A path containing `arm/` or `rv/` selects the corresponding assembly mode; the settings provide the extension lists and fallback architecture.
+
+Syntax coloring is handled by the TextMate grammars in `syntaxes/`: `arm.tmLanguage.json`, `riscv.tmLanguage.json`, and `forth.tmLanguage.json`. They identify lexical scopes such as instructions, registers, labels, strings, and comments. They do not provide editor intelligence. The matching files in `languages/` define comments, bracket pairs, and auto-closing behavior.
+
+Editor intelligence is registered in `extension.js` as language providers:
+
+* Architecture-specific assembly tables and completion providers supply instruction and directive help, operand-aware register and label suggestions, and ARM/RISC-V register mappings.
+* Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup. The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, and hover.
+* An inlay-hint provider annotates RISC-V registers used by the Forth engine. TextMate grammars do static lexical highlighting; macro names are added with semantic tokens at runtime.
+
+Workspace-backed data is cached after reading and watched for create, change, and delete events, so edits to TOCs, symbol files, and macro includes refresh subsequent lookups. Keep architecture-specific behavior in the corresponding provider or grammar, and keep language IDs and manifest paths aligned with files on disk when adding a language feature.
+
 Run `make` to list the available Make targets.
 
 See [TextMate syntax and styling](doc/textmate-syntax-and-styling.md) for grammar scope and theme guidance.
