@@ -16,7 +16,7 @@ The root scope applies throughout a document. Rules in each grammar add more spe
 
 | Category | Example scopes | Used for |
 | --- | --- | --- |
-| Comments | `comment.line.forth`, `comment.block.forth`, `comment.line.double-slash`, `comment.block` | Forth backslash and parenthesized comments; assembly line and block comments. RISC-V also recognizes `#` line comments. |
+| Comments | `comment.line.forth`, `comment.block.forth`, `comment.line.double-slash`, `comment.block` | Forth backslash and parenthesized comments; assembly line and block comments. RISC-V recognizes `#` line comments anywhere on a line, while ARM recognizes `#` line comments when `#` is the first non-whitespace character on the line. |
 | Strings and characters | `string.quoted.double.forth`, `string.quoted.double.assembly`, `constant.character.forth`, `constant.character.escape` | Quoted text, Forth string prefixes, character literals, and escaped characters. |
 | Numbers and constants | `constant.numeric.forth`, `constant.numeric.hex`, `constant.numeric.binary`, `constant.numeric.decimal`, `constant.language.forth`, `constant.language.assembly` | Numeric forms, Forth booleans, and assembly words such as `true`, `false`, and `null`. |
 | Instructions and directives | `keyword.instruction.arm`, `keyword.instruction.riscv`, `keyword.directive.assembly` | Architecture-specific opcodes and assembler directives or control directives. |
@@ -25,6 +25,7 @@ The root scope applies throughout a document. Rules in each grammar add more spe
 | Forth control and words | `keyword.control.forth`, `keyword.other.forth`, `keyword.other.directive.forth` | Forth control-flow/compilation words, common Forth words and attributes, and include or vocabulary directives. |
 | Forth declarations | `storage.type.forth`, `constant.other.forth`, `variable.other.forth` | Defining words and names introduced by `constant`, `value`, and related declarations. |
 | AmForth assembler-symbol syntax | `keyword.control.transpile.forth`, `constant.other.assembler-symbol.forth`, `keyword.other.transpile.forth` | Parts of the Forth `symbol ... [execute]` form, used by the transpilation syntax. |
+| AmForth assembler pass-through | `meta.passthrough.forth`, `punctuation.definition.passthrough.begin.forth`, `punctuation.definition.passthrough.end.forth`, `comment.block.passthrough.forth` | `{ ... }` and `{{ ... }}` pass-through blocks in Forth, treated as uniform comment-like blocks rather than Forth code. |
 
 Some rules also assign `meta.*` scopes to larger constructs, such as a Forth definition or declaration. These describe the surrounding syntactic construct and can serve as broader selectors; the more specific capture scopes identify the individual words inside it.
 
@@ -85,3 +86,11 @@ To change styling only in your own VS Code profile, use **Preferences: Open User
 To create or correct a category rather than recolor it, edit the matching rule in `syntaxes/forth.tmLanguage.json`, `syntaxes/arm.tmLanguage.json`, or `syntaxes/riscv.tmLanguage.json`. Update the rule's `name` (or capture names) to assign the intended scope, and adjust its `match`, `begin`, or `end` pattern as needed. Keep ARM and RISC-V instruction scopes distinct, and keep each grammar's `scopeName` consistent with its registration in `package.json`. After changing a grammar, inspect representative tokens in the Extension Development Host to confirm both the match and the resulting scope stack.
 
 For macro names colored as semantic `function` tokens, change the semantic-token styling instead of adding a TextMate rule. The provider and token type are implemented in `extension.js`; user-specific colors can be set under `editor.semanticTokenColorCustomizations`.
+
+Forth `{ ... }` and `{{ ... }}` pass-through contents are given a uniform subdued foreground color distinct from regular comments via the `amforth32.passthroughForeground` theme color declared in `package.json`. You can override it in `workbench.colorCustomizations`:
+
+```json
+"workbench.colorCustomizations": {
+  "amforth32.passthroughForeground": "#9a9278"
+}
+```

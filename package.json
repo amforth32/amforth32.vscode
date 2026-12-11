@@ -24,7 +24,28 @@
       { "language": "amforth-rv-asm", "scopeName": "source.amforth.riscv", "path": "./syntaxes/riscv.tmLanguage.json" },
       { "language": "amforth-forth", "scopeName": "source.amforth.forth", "path": "./syntaxes/forth.tmLanguage.json" }
     ],
+    "colors": [
+      {
+        "id": "amforth32.passthroughForeground",
+        "description": "Foreground color for assembler pass-through blocks ({ ... } and {{ ... }}) in Forth files.",
+        "defaults": {
+          "dark": "#9a9278",
+          "light": "#7a7055",
+          "highContrast": "#bfb596",
+          "highContrastLight": "#5c533b"
+        }
+      }
+    ],
     "configurationDefaults": {
+      "[amforth-arm-asm]": {
+        "editor.colorDecorators": false
+      },
+      "[amforth-rv-asm]": {
+        "editor.colorDecorators": false
+      },
+      "[amforth-forth]": {
+        "editor.colorDecorators": false
+      },
       "//editor.tokenColorCustomizations": {
         "textMateRules": [
           { "scope": "source.amforth.forth keyword.control.forth", "settings": { "foreground": "#c586c0", "fontStyle": "bold" } },

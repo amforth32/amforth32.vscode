@@ -8,6 +8,9 @@
       "include": "#strings"
     },
     {
+      "include": "#passthrough"
+    },
+    {
       "include": "#assemblerSymbols"
     },
     {
@@ -30,15 +33,53 @@
     }
   ],
   "repository": {
+    "passthrough": {
+      "patterns": [
+        {
+          "name": "meta.passthrough.forth",
+          "begin": "\\{\\{",
+          "beginCaptures": {
+            "0": {
+            }
+          },
+          "end": "\\}\\}",
+          "endCaptures": {
+            "0": {
+            }
+          },
+          "contentName": "comment.block.passthrough.forth"
+        },
+        {
+          "name": "meta.passthrough.forth",
+          "begin": "\\{",
+          "beginCaptures": {
+            "0": {
+            }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": {
+            }
+          },
+          "contentName": "comment.block.passthrough.forth"
+        }
+      ]
+    },
     "assemblerSymbols": {
       "patterns": [
         {
           "name": "meta.transpilation.assembler-symbol.forth",
           "match": "(?i)(?<!\\S)(symbol)(\\s+)([^\\s()]+)(?:\\s+(execute)(?!\\S))?",
           "captures": {
-            "1": { "name": "keyword.control.transpile.forth" },
-            "3": { "name": "constant.other.assembler-symbol.forth" },
-            "4": { "name": "keyword.other.transpile.forth" }
+            "1": {
+              "name": "keyword.control.transpile.forth"
+            },
+            "3": {
+              "name": "constant.other.assembler-symbol.forth"
+            },
+            "4": {
+              "name": "keyword.other.transpile.forth"
+            }
           }
         }
       ]

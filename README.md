@@ -26,7 +26,7 @@ ARM highlighting covers Cortex-M3 Thumb and Thumb-2 instructions. RISC-V highlig
 
 ![hilite-arm](doc/img/hilite-arm.png)
 
-Forth highlighting covers definitions, control and core words, strings, numbers, and comments.
+Forth highlighting covers definitions, control and core words, strings, numbers, comments, and `{ ... }` / `{{ ... }}` assembler pass-through blocks (rendered in a uniform subdued color distinct from regular comments, customizable via `amforth32.passthroughForeground`).
 
 ![hilite-forth](doc/img/hilite-forth.png)
 

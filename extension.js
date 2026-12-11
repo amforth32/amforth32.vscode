@@ -1026,7 +1026,52 @@ function makeRvForthRegisterInlayProvider() {
   };
 }
 
+function registerForthPassthroughDecorator(context) {
+  // Style Forth { ... } and {{ ... }} pass-through contents in a uniform
+  // subdued color distinct from regular comments.
+  const decorationType = vscode.window.createTextEditorDecorationType({
+    color: new vscode.ThemeColor('amforth32.passthroughForeground')
+  });
+  const tokenPattern = /\\[^\r\n]*|\([^)]*(?:\)|$)|(?:s|c|abort|\.)?"(?:\\.|[^"\\])*"|\bchar\s+\S+|\{\{([\s\S]*?)(?:\}\}|$)|\{([\s\S]*?)(?:\}|$)/gi;
+
+  const updateEditor = editor => {
+    if (!editor) return;
+    const { document } = editor;
+    if (document.languageId !== 'amforth-forth') {
+      editor.setDecorations(decorationType, []);
+      return;
+    }
+    const ranges = [];
+    const text = document.getText();
+    for (const match of text.matchAll(tokenPattern)) {
+      const content = match[1] !== undefined ? match[1] : match[2];
+      if (content === undefined || content.length === 0) continue;
+      const openLength = match[1] !== undefined ? 2 : 1;
+      const start = document.positionAt(match.index + openLength);
+      const end = document.positionAt(match.index + openLength + content.length);
+      ranges.push(new vscode.Range(start, end));
+    }
+    editor.setDecorations(decorationType, ranges);
+  };
+
+  const updateDocument = document => {
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document === document) updateEditor(editor);
+    }
+  };
+
+  context.subscriptions.push(
+    decorationType,
+    vscode.window.onDidChangeVisibleTextEditors(editors => editors.forEach(updateEditor)),
+    vscode.workspace.onDidChangeTextDocument(event => updateDocument(event.document)),
+    vscode.workspace.onDidOpenTextDocument(updateDocument)
+  );
+  vscode.window.visibleTextEditors.forEach(updateEditor);
+  return { updateDocument };
+}
+
 function activate(context) {
+  const passthroughDecorator = registerForthPassthroughDecorator(context);
   // File associations are configurable because many assembler files use generic
   // extensions. arm/ and rv/ path segments take precedence over the fallback.
   const assignDefaultAssemblerLanguage = document => {
@@ -1041,7 +1086,7 @@ function activate(context) {
     const forthExtensions = configuration.get('forthFileExtensions', ['.f', '.fr', '.frt', '.fth', '.4th', '.forth']);
     if (matchesConfiguredExtension(forthExtensions)) {
       if (document.languageId !== 'amforth-forth') {
-        vscode.languages.setTextDocumentLanguage(document, 'amforth-forth');
+        vscode.languages.setTextDocumentLanguage(document, 'amforth-forth').then(passthroughDecorator.updateDocument, () => { });
       }
       return;
     }
@@ -1067,8 +1112,8 @@ function activate(context) {
     vscode.workspace.onDidOpenTextDocument(assignDefaultAssemblerLanguage),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('amforth32.defaultAssemblerLanguage') ||
-          event.affectsConfiguration('amforth32.defaultAssemblerExtensions') ||
-          event.affectsConfiguration('amforth32.forthFileExtensions')) {
+        event.affectsConfiguration('amforth32.defaultAssemblerExtensions') ||
+        event.affectsConfiguration('amforth32.forthFileExtensions')) {
         vscode.workspace.textDocuments.forEach(assignDefaultAssemblerLanguage);
       }
     })
@@ -1114,5 +1159,5 @@ function activate(context) {
   );
 }
 
-function deactivate() {}
+function deactivate() { }
 module.exports = { activate, deactivate };
