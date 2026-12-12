@@ -6,7 +6,7 @@ Potential VS Code IntelliSense and editor-intelligence additions for `amforth-ar
 
 - [x] **1. Signature Help** (`registerSignatureHelpProvider`)
   - Show operand syntax and highlight the active parameter as commas are typed for ARM/RISC-V instructions, assembler directives, and workspace `.macro` definitions (e.g., `CODEWORD`, `COLON`, `CONSTANT`).
-- [ ] **2. Document Outline & Breadcrumbs** (`registerDocumentSymbolProvider`)
+- [x] **2. Document Outline & Breadcrumbs** (`registerDocumentSymbolProvider`)
   - **Forth**: List `: word`, `constant`, `variable`, `value`, `2constant`, `user`, `create`, etc., with stack-effect comments as detail.
   - **Assembly**: List labels, `.macro` definitions, `.equ`/`.set` constants, and AmForth dictionary macros (`CODEWORD`, `COLON`, etc.).
 - [ ] **3. Workspace Symbol Search** (`registerWorkspaceSymbolProvider`)

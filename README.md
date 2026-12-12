@@ -1,6 +1,6 @@
 # amforth32 Forth and ARM/RISC-V Assembly
 
-VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, signature help, hover help, and dictionary navigation; it does not assemble or run source files.
+VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, signature help, hover help, document outline and breadcrumbs, and dictionary navigation; it does not assemble or run source files.
 
 
 ## Languages and file assignment
@@ -64,6 +64,14 @@ Hover shows instruction descriptions and formats, directive syntax and help, For
 ![Hover ARM](doc/img/hover-arm.png)
 
 
+## Document Outline & Breadcrumbs
+
+The VS Code **Outline** view, **Breadcrumbs**, and **Go to Symbol in Editor** (`Ctrl+Shift+O` / `Cmd+Shift+O`) are supported for Forth and ARM/RISC-V assembly files:
+
+* **Forth**: Lists `:`, `:~`, `:immed`, and `:noname` definitions (terminated by `;`, `;i`, or `;d`) as well as top-level `constant`, `variable`, `nvariable`, `value`, `user`, `create`, `<builds`, `defer`, `synonym`, and `alias` declarations, displaying nearby `( ... )` and `\# ( ... )` / `\ ( ... )` stack-effect comments as symbol detail while ignoring comments, strings, and `{ ... }` / `{{ ... }}` pass-through blocks.
+* **Assembly**: Lists `.macro ... .endm` definitions, `.equ`/`.eqv`/`.set`/`=` constants (plus ARM `.req` register aliases), AmForth32 dictionary macros (`CODEWORD`, `NOCODE`, `COLON`, `NOCOLON`, `IMMED`, `NOIMMED`, `NONAME`, `HEADLESS`, `ENVIRONMENT`, `ARM_COLON`, `DATA`, `NODATA`, `CONSTANT`, `NOCON`, `ENV_CONSTANT`, `ARM_CONSTANT`, `VARIABLE`, `NOVAR`, `DVARIABLE`, `NODVAR`, `NVARIABLE`, `NONVAR`, `USER`, `UVAR`, `VALUE`, `NOVAL`, `PVALUE`, `NOPVAL`, `DEFER`, `UDEFER`, `CODEALIAS`, `COLONALIAS`, and RISC-V `CSR`), and named labels (nesting inner labels under their enclosing dictionary macro block and local `.L` labels under top-level labels).
+
+
 ## Go to Definition
 
 Press **F12** or use **Ctrl/Cmd-click** on Forth words and generated dictionary labels in Forth or assembly files. The extension resolves dictionary names and generated labels such as `XT_`, `VE_`, `PFA_`, and `_` forms to the source location recorded in the TOC.
@@ -95,6 +103,7 @@ Editor intelligence is registered in `extension.js` as language providers:
 
 * Architecture-specific assembly reference tables are stored as plain-text files under `data/` (`data/common.txt`, `data/arm.txt`, and `data/riscv.txt`), aligned with [arm-cortex-m-refcard.html](doc/arm-cortex-m-refcard.html) and [rv32im-refcard.html](doc/rv32im-refcard.html), and loaded at runtime to power instruction, register, CSR, condition, and directive hover, completion, and signature help.
 * Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup. The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, signature help, and hover.
+* Document symbol providers power the Outline view, Breadcrumbs, and in-editor symbol navigation for Forth definitions and ARM/RISC-V labels, macros, constants, and AmForth dictionary headers.
 * An inlay-hint provider annotates RISC-V registers used by the Forth engine. TextMate grammars do static lexical highlighting; macro names are added with semantic tokens at runtime.
 
 Workspace-backed data is cached after reading and watched for create, change, and delete events, so edits to TOCs, symbol files, and macro includes refresh subsequent lookups. Keep architecture-specific behavior in the corresponding provider or grammar, and keep language IDs and manifest paths aligned with files on disk when adding a language feature.

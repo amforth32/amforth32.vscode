@@ -1546,6 +1546,749 @@ function makeAssemblySignatureHelpProvider(archData, macroProvider) {
 }
 
 // =============================================================================
+// Document Outline & Breadcrumbs (DocumentSymbolProvider)
+// =============================================================================
+
+const FORTH_TOKEN_CONSUMERS = new Set([
+  'char', '[char]', "'", "[']", 'postpone', '[compile]', 'to', 'is', 'pp',
+  'symbol', 'vaddr', 'see', 'forget', 'show', '[defined]', '[undefined]'
+]);
+const FORTH_STRING_WORDS = new Set(['s"', '."', 'abort"']);
+const FORTH_COLON_STARTERS = new Set([':', ':~', ':immed', ':noname']);
+const FORTH_COLON_ENDERS = new Set([';', ';i', ';d']);
+
+/**
+ * Maps top-level AmForth32 Forth defining words (other than `:`, `:~`,
+ * `:immed`, and `:noname`) to their VS Code `SymbolKind` and whether they
+ * consume a second target word (such as `synonym <new> <old>` and
+ * `alias <new> <old>`).
+ */
+function getForthDefiningWordInfo(wordLower) {
+  switch (wordLower) {
+    case 'constant':
+      return { kind: vscode.SymbolKind.Constant };
+    case 'variable':
+    case 'nvariable':
+    case 'value':
+    case 'user':
+    case 'create':
+    case '<builds':
+      return { kind: vscode.SymbolKind.Variable };
+    case 'defer':
+      return { kind: vscode.SymbolKind.Function };
+    case 'synonym':
+    case 'alias':
+      return { kind: vscode.SymbolKind.Function, skipExtraToken: true };
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Creates a VS Code DocumentSymbolProvider for `amforth-forth` files.
+ * Parses `:`, `:~`, `:immed`, and `:noname` definitions (terminated by `;`,
+ * `;i`, or `;d`) and top-level defining words (`constant`, `variable`,
+ * `nvariable`, `value`, `user`, `create`, `<builds`, `defer`, `synonym`,
+ * `alias`) while skipping comments, string literals, next-token-consuming
+ * words, and `{ ... }` / `{{ ... }}` assembler pass-through blocks, attaching
+ * nearby `( ... )` or `\# ( ... )` / `\ ( ... )` stack-effect comments as
+ * symbol details.
+ */
+function makeForthDocumentSymbolProvider() {
+  return {
+    provideDocumentSymbols(document) {
+      const text = document.getText();
+      const len = text.length;
+      const symbols = [];
+      let pos = 0;
+
+      const isWs = ch => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+      const isLineBreak = ch => ch === '\r' || ch === '\n';
+      const isAtLineStart = offset => offset === 0 || text[offset - 1] === '\n' || text[offset - 1] === '\r';
+
+      const skipHorizontalWs = () => {
+        while (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+      };
+
+      const skipAllWs = () => {
+        while (pos < len && isWs(text[pos])) pos += 1;
+      };
+
+      const skipToEndOfLine = () => {
+        while (pos < len && !isLineBreak(text[pos])) pos += 1;
+      };
+
+      const readRawWord = () => {
+        skipAllWs();
+        if (pos >= len) return undefined;
+        const start = pos;
+        while (pos < len && !isWs(text[pos])) pos += 1;
+        return { text: text.slice(start, pos), start, end: pos };
+      };
+
+      const skipQuotedString = () => {
+        if (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+        while (pos < len && !isLineBreak(text[pos])) {
+          if (text[pos] === '"') {
+            pos += 1;
+            return;
+          }
+          pos += 1;
+        }
+      };
+
+      const skipPassthrough = () => {
+        if (text.startsWith('{{', pos)) {
+          const endIdx = text.indexOf('}}', pos + 2);
+          pos = endIdx >= 0 ? endIdx + 2 : len;
+          return true;
+        }
+        if (text[pos] === '{') {
+          const endIdx = text.indexOf('}', pos + 1);
+          pos = endIdx >= 0 ? endIdx + 1 : len;
+          return true;
+        }
+        return false;
+      };
+
+      /**
+       * Reads stack-effect comments immediately following a definition header:
+       * either one or more `( ... )` paren comments or a same-line `\# ( ... )`
+       * / `\ ( ... )` transpiler/line comment starting with a `( ... )` stack
+       * effect. Crossing a newline is allowed only for colon definitions and
+       * only when the comment contains `--`.
+       */
+      const readStackEffect = allowNextLine => {
+        const parts = [];
+        let acceptedEnd = pos;
+        let crossedNewline = false;
+
+        while (pos < len) {
+          const saved = pos;
+          skipHorizontalWs();
+          if (pos < len && isLineBreak(text[pos])) {
+            if (!allowNextLine || parts.length > 0 || crossedNewline) {
+              pos = saved;
+              break;
+            }
+            while (pos < len && isLineBreak(text[pos])) pos += 1;
+            skipHorizontalWs();
+            crossedNewline = true;
+          }
+          // Same-line `\# ( ... )` or `\ ( ... )` doc comment carrying a stack effect.
+          if (!crossedNewline && parts.length === 0 && pos < len && text[pos] === '\\') {
+            const afterSlash = text[pos + 1] === '#' ? pos + 2 : pos + 1;
+            if (afterSlash >= len || isWs(text[afterSlash])) {
+              const lineStart = afterSlash;
+              skipToEndOfLine();
+              const restOfLine = text.slice(lineStart, pos).trim();
+              const sigMatch = restOfLine.match(/^((?:\([^)]*\)\s*)+)/);
+              if (sigMatch) {
+                parts.push(sigMatch[1].replace(/\s+/g, ' ').trim());
+                acceptedEnd = pos;
+              }
+              break;
+            }
+          }
+          if (pos >= len || text[pos] !== '(' || (pos + 1 < len && !isWs(text[pos + 1]))) {
+            pos = saved;
+            break;
+          }
+          const closeIdx = text.indexOf(')', pos + 1);
+          if (closeIdx < 0) {
+            pos = saved;
+            break;
+          }
+          const rawComment = text.slice(pos, closeIdx + 1).replace(/\s+/g, ' ').trim();
+          if (crossedNewline && !rawComment.includes('--')) {
+            pos = saved;
+            break;
+          }
+          parts.push(rawComment);
+          pos = closeIdx + 1;
+          acceptedEnd = pos;
+        }
+
+        return { detail: parts.join(' '), endOffset: acceptedEnd };
+      };
+
+      let activeColon = null;
+      const closeActiveColon = endOffset => {
+        if (!activeColon) return;
+        const safeEnd = Math.max(endOffset, activeColon.minEndOffset);
+        activeColon.symbol.range = new vscode.Range(
+          document.positionAt(activeColon.startOffset),
+          document.positionAt(safeEnd)
+        );
+        activeColon = null;
+      };
+
+      while (pos < len) {
+        skipAllWs();
+        if (pos >= len) break;
+
+        // Skip Forth assembler pass-through blocks (`{ ... }` and `{{ ... }}`).
+        if (skipPassthrough()) continue;
+
+        // Skip `(` comments (standard whitespace-delimited paren comments).
+        if (text[pos] === '(' && (pos + 1 >= len || isWs(text[pos + 1]))) {
+          const closeIdx = text.indexOf(')', pos + 1);
+          pos = closeIdx >= 0 ? closeIdx + 1 : len;
+          continue;
+        }
+
+        // Skip `\` and `\#` line comments (including separator lines such as `\ ----`).
+        if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\\\-=*]/.test(text[pos + 1]))) {
+          skipToEndOfLine();
+          continue;
+        }
+
+        const token = readRawWord();
+        if (!token) break;
+        const lower = token.text.toLowerCase();
+
+        // Skip Forth string literals so `:` or `;` inside strings cannot affect definitions.
+        if (FORTH_STRING_WORDS.has(lower)) {
+          skipQuotedString();
+          if (activeColon) activeColon.lastEndOffset = pos;
+          continue;
+        }
+        if (/^(?:s|abort|\.)?"/i.test(token.text)) {
+          const quoteIdx = token.text.indexOf('"');
+          if (token.text.indexOf('"', quoteIdx + 1) < 0) {
+            skipQuotedString();
+          }
+          if (activeColon) activeColon.lastEndOffset = pos;
+          continue;
+        }
+
+        // Skip literal next-token arguments (e.g. `[char] ;`, `' :`, `postpone ;`, `symbol XT_FOO`).
+        if (FORTH_TOKEN_CONSUMERS.has(lower)) {
+          const consumed = readRawWord();
+          if (activeColon) activeColon.lastEndOffset = consumed ? consumed.end : token.end;
+          continue;
+        }
+
+        // Inside a colon definition, watch for `;` / `;i` / `;d` or column-0 recovery on unclosed definitions.
+        if (activeColon) {
+          if (FORTH_COLON_ENDERS.has(lower)) {
+            closeActiveColon(token.end);
+            continue;
+          }
+          if (FORTH_COLON_STARTERS.has(lower) && isAtLineStart(token.start)) {
+            closeActiveColon(activeColon.lastEndOffset);
+          } else {
+            activeColon.lastEndOffset = token.end;
+            continue;
+          }
+        }
+
+        // Top-level named colon definitions (`:`, `:~`, `:immed`).
+        if (lower === ':' || lower === ':~' || lower === ':immed') {
+          const nameToken = readRawWord();
+          if (!nameToken) break;
+          const { detail: stackDetail, endOffset } = readStackEffect(true);
+          const minEndOffset = Math.max(nameToken.end, endOffset);
+          const detail = lower === ':'
+            ? stackDetail
+            : stackDetail ? `${lower} · ${stackDetail}` : lower;
+          const symbol = new vscode.DocumentSymbol(
+            nameToken.text,
+            detail,
+            vscode.SymbolKind.Function,
+            new vscode.Range(document.positionAt(token.start), document.positionAt(minEndOffset)),
+            new vscode.Range(document.positionAt(nameToken.start), document.positionAt(nameToken.end))
+          );
+          symbols.push(symbol);
+          activeColon = { symbol, startOffset: token.start, minEndOffset, lastEndOffset: minEndOffset };
+          continue;
+        }
+
+        if (lower === ':noname') {
+          const { detail, endOffset } = readStackEffect(true);
+          const minEndOffset = Math.max(token.end, endOffset);
+          const symbol = new vscode.DocumentSymbol(
+            token.text,
+            detail,
+            vscode.SymbolKind.Function,
+            new vscode.Range(document.positionAt(token.start), document.positionAt(minEndOffset)),
+            new vscode.Range(document.positionAt(token.start), document.positionAt(token.end))
+          );
+          symbols.push(symbol);
+          activeColon = { symbol, startOffset: token.start, minEndOffset, lastEndOffset: minEndOffset };
+          continue;
+        }
+
+        // Top-level defining words (`constant`, `variable`, `nvariable`, `value`, `user`, `create`, `<builds`, `defer`, `synonym`, `alias`).
+        const defInfo = getForthDefiningWordInfo(lower);
+        if (defInfo) {
+          const nameToken = readRawWord();
+          if (!nameToken) break;
+          let endOffset = nameToken.end;
+          if (defInfo.skipExtraToken) {
+            const extra = readRawWord();
+            if (extra) endOffset = extra.end;
+          }
+          const stack = readStackEffect(false);
+          if (stack.endOffset > endOffset) endOffset = stack.endOffset;
+          const symbol = new vscode.DocumentSymbol(
+            nameToken.text,
+            stack.detail || lower,
+            defInfo.kind,
+            new vscode.Range(document.positionAt(token.start), document.positionAt(endOffset)),
+            new vscode.Range(document.positionAt(nameToken.start), document.positionAt(nameToken.end))
+          );
+          symbols.push(symbol);
+        }
+      }
+
+      if (activeColon) closeActiveColon(activeColon.lastEndOffset);
+      return symbols;
+    }
+  };
+}
+
+// AmForth32 dictionary macros from core/macros.inc, arm/macros.inc, rv/macros.inc, and amforth.toc.
+const ASSEMBLY_CONSTANT_MACROS = new Set([
+  'CONSTANT', 'NOCON', 'ENV_CONSTANT', 'ARM_CONSTANT'
+]);
+const ASSEMBLY_VARIABLE_MACROS = new Set([
+  'VARIABLE', 'NOVAR', 'DVARIABLE', 'NODVAR', 'NVARIABLE', 'NONVAR',
+  'USER', 'UVAR', 'VALUE', 'NOVAL', 'PVALUE', 'NOPVAL'
+]);
+const ASSEMBLY_SINGLE_LINE_DICT_MACROS = new Set([
+  ...ASSEMBLY_CONSTANT_MACROS,
+  ...ASSEMBLY_VARIABLE_MACROS,
+  'DEFER', 'UDEFER', 'CODEALIAS', 'COLONALIAS'
+]);
+const ASSEMBLY_BLOCK_DICT_MACROS = new Set([
+  'CODEWORD', 'NOCODE', 'COLON', 'NOCOLON', 'IMMED', 'NOIMMED',
+  'NONAME', 'HEADLESS', 'ENVIRONMENT', 'ARM_COLON', 'DATA', 'NODATA'
+]);
+const ASSEMBLY_DATA_BLOCK_MACROS = new Set(['DATA', 'NODATA']);
+const ASSEMBLY_NON_DICT_MACROS = new Set(['STRING', 'END']);
+
+/** Decodes GNU assembler string escapes (`\xHH`, `\OOO`, `\\`, `\"`) for display in symbol outlines. */
+function unescapeAsmString(raw) {
+  return raw
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)))
+    .replace(/\\(.)/g, '$1');
+}
+
+/**
+ * Strips block (`/* ... *\/`) and line (`//`, `;`, `@`, `#`) comments from one
+ * assembly source line while preserving string literals and exact character
+ * offsets (comment characters are replaced with spaces). Returns the masked
+ * code line, extracted comment text, and updated `inBlockComment` state.
+ */
+function stripAssemblyLineComments(line, inBlockComment, architecture) {
+  let code = '';
+  const comments = [];
+  let blockText = '';
+  let inBlock = inBlockComment;
+  let inDoubleQuote = false;
+  let inSingleQuote = false;
+  let atLineStart = true;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (inBlock) {
+      if (ch === '*' && next === '/') {
+        if (blockText.trim()) comments.push(blockText.trim());
+        blockText = '';
+        inBlock = false;
+        code += '  ';
+        i += 1;
+      } else {
+        blockText += ch;
+        code += ' ';
+      }
+      continue;
+    }
+    if (inDoubleQuote) {
+      code += ch;
+      if (ch === '\\' && i + 1 < line.length) { code += next; i += 1; continue; }
+      if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (inSingleQuote) {
+      code += ch;
+      if (ch === '\\' && i + 1 < line.length) { code += next; i += 1; continue; }
+      if (ch === '\'') inSingleQuote = false;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlock = true;
+      blockText = '';
+      code += '  ';
+      i += 1;
+      atLineStart = false;
+      continue;
+    }
+    const isHashComment = ch === '#' && (
+      architecture === 'RISC-V' ||
+      atLineStart ||
+      (i > 0 && /\s/.test(line[i - 1]) && (i + 1 >= line.length || /\s/.test(next)))
+    );
+    if ((ch === '/' && next === '/') || ch === ';' || ch === '@' || isHashComment) {
+      const commentStart = ch === '/' ? i + 2 : i + 1;
+      const tail = line.slice(commentStart).trim();
+      if (tail) comments.push(tail);
+      code += ' '.repeat(line.length - i);
+      break;
+    }
+    if (ch === '"') { inDoubleQuote = true; atLineStart = false; code += ch; continue; }
+    if (ch === '\'') { inSingleQuote = true; atLineStart = false; code += ch; continue; }
+    if (ch !== ' ' && ch !== '\t') atLineStart = false;
+    code += ch;
+  }
+
+  if (inBlock && blockText.trim()) comments.push(blockText.trim());
+  return { code, comment: comments.join(' '), inBlockComment: inBlock };
+}
+
+/** Extracts a Forth stack-effect signature such as `( n1 n2 -- n3 )` from an assembly comment. */
+function extractAssemblyStackEffect(commentText) {
+  if (!commentText) return '';
+  const trimmed = commentText.trim();
+  const leading = trimmed.match(/^((?:\([^)]*\)\s*)+)/);
+  if (leading) return leading[1].replace(/\s+/g, ' ').trim();
+  const inline = trimmed.match(/\([^)]*--[^)]*\)/);
+  return inline ? inline[0].replace(/\s+/g, ' ').trim() : '';
+}
+
+/** Maps an AmForth32 assembly dictionary macro name to its VS Code `SymbolKind`. */
+function symbolKindForAssemblyMacro(macroUpper) {
+  if (ASSEMBLY_CONSTANT_MACROS.has(macroUpper)) return vscode.SymbolKind.Constant;
+  if (ASSEMBLY_VARIABLE_MACROS.has(macroUpper) || ASSEMBLY_DATA_BLOCK_MACROS.has(macroUpper)) {
+    return vscode.SymbolKind.Variable;
+  }
+  return vscode.SymbolKind.Function;
+}
+
+/**
+ * Creates a VS Code DocumentSymbolProvider for ARM or RISC-V assembly files.
+ * Lists `.macro ... .endm` definitions, `.equ`/`.eqv`/`.set`/`=`/ARM `.req`
+ * constants, AmForth32 dictionary macros (`CODEWORD`, `NOCODE`, `COLON`,
+ * `NOCOLON`, `IMMED`, `NOIMMED`, `NONAME`, `HEADLESS`, `ENVIRONMENT`,
+ * `ARM_COLON`, `DATA`, `NODATA`, `CONSTANT`, `NOCON`, `ENV_CONSTANT`,
+ * `ARM_CONSTANT`, `VARIABLE`, `NOVAR`, `DVARIABLE`, `NODVAR`, `NVARIABLE`,
+ * `NONVAR`, `USER`, `UVAR`, `VALUE`, `NOVAL`, `PVALUE`, `NOPVAL`, `DEFER`,
+ * `UDEFER`, `CODEALIAS`, `COLONALIAS`, and RISC-V `CSR`), and named assembly
+ * labels (nesting inner labels inside dictionary macro blocks and local `.L`
+ * labels inside top-level labels).
+ */
+function makeAssemblyDocumentSymbolProvider(architecture, macroProvider) {
+  return {
+    async provideDocumentSymbols(document) {
+      const workspaceMacros = await macroProvider.getMacros();
+      const symbols = [];
+      let inBlockComment = false;
+      let activeMacro = null;
+      let activeDictBlock = null;
+      let activeLabel = null;
+      let lastNonEmptyPos = new vscode.Position(0, 0);
+
+      const extendRange = (symbol, endPos) => {
+        if (endPos && endPos.isAfter(symbol.range.end)) {
+          symbol.range = new vscode.Range(symbol.range.start, endPos);
+        }
+      };
+
+      const closeChildLabel = container => {
+        if (!container || !container.activeChildLabel) return;
+        extendRange(container.activeChildLabel, container.lastCodePos);
+        container.activeChildLabel = null;
+      };
+
+      const closeActiveLabel = () => {
+        if (!activeLabel) return;
+        closeChildLabel(activeLabel);
+        extendRange(activeLabel.symbol, activeLabel.lastCodePos);
+        activeLabel = null;
+      };
+
+      const closeActiveDictBlock = explicitEndPos => {
+        if (!activeDictBlock) return;
+        closeChildLabel(activeDictBlock);
+        extendRange(activeDictBlock.symbol, explicitEndPos || activeDictBlock.lastCodePos);
+        activeDictBlock = null;
+      };
+
+      for (let lineNumber = 0; lineNumber < document.lineCount; lineNumber += 1) {
+        const rawLine = document.lineAt(lineNumber).text;
+        const stripped = stripAssemblyLineComments(rawLine, inBlockComment, architecture);
+        inBlockComment = stripped.inBlockComment;
+        const { code, comment } = stripped;
+        const trimmedRight = code.trimEnd();
+        const trimmed = trimmedRight.trimStart();
+        if (!trimmed) continue;
+
+        const lineEndPos = new vscode.Position(lineNumber, trimmedRight.length);
+        lastNonEmptyPos = lineEndPos;
+
+        // Track `.macro ... .endm` boundaries (including nested `.macro` blocks)
+        // without surfacing template labels or macro calls from the macro body.
+        if (activeMacro) {
+          if (/^\.macro\b/i.test(trimmed)) {
+            activeMacro.depth += 1;
+          } else if (/^\.endm\b/i.test(trimmed)) {
+            activeMacro.depth -= 1;
+            if (activeMacro.depth === 0) {
+              extendRange(activeMacro.symbol, lineEndPos);
+              activeMacro = null;
+            }
+          }
+          continue;
+        }
+
+        // `.macro name [params...]` definition.
+        const macroDef = trimmedRight.match(/^([ \t]*)(\.macro)[ \t]+([A-Za-z_.$][\w.$]*)(.*)$/i);
+        if (macroDef) {
+          closeActiveLabel();
+          closeActiveDictBlock();
+          const macroStartCol = macroDef[1].length;
+          const nameStartCol = trimmedRight.indexOf(macroDef[3], macroStartCol + macroDef[2].length);
+          const name = macroDef[3];
+          const args = macroDef[4].replace(/^\s*,\s*/, '').trim();
+          const symbol = new vscode.DocumentSymbol(
+            name,
+            args ? `.macro ${args}` : '.macro',
+            vscode.SymbolKind.Function,
+            new vscode.Range(lineNumber, macroStartCol, lineNumber, trimmedRight.length),
+            new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + name.length)
+          );
+          symbols.push(symbol);
+          activeMacro = { symbol, depth: 1 };
+          continue;
+        }
+
+        // Consume any leading labels on this line (e.g. `loop: add r0, r1` or `1: mov r0, #0`).
+        let pos = trimmedRight.length - trimmed.length;
+        while (pos < trimmedRight.length) {
+          const labelMatch = trimmedRight.slice(pos).match(/^([A-Za-z_.$][\w.$]*|\d+):/);
+          if (!labelMatch) break;
+          const labelName = labelMatch[1];
+          const labelStartCol = pos;
+          const labelEndCol = pos + labelName.length;
+          const colonEndPos = new vscode.Position(lineNumber, labelEndCol + 1);
+          pos = labelEndCol + 1;
+          while (pos < trimmedRight.length && (trimmedRight[pos] === ' ' || trimmedRight[pos] === '\t')) pos += 1;
+
+          // Skip anonymous GNU numeric local labels (`1:`, `2:`) in the outline.
+          if (/^\d+$/.test(labelName)) continue;
+
+          const labelSymbol = new vscode.DocumentSymbol(
+            labelName,
+            '',
+            vscode.SymbolKind.Key,
+            new vscode.Range(new vscode.Position(lineNumber, labelStartCol), colonEndPos),
+            new vscode.Range(lineNumber, labelStartCol, lineNumber, labelEndCol)
+          );
+
+          if (activeDictBlock) {
+            closeChildLabel(activeDictBlock);
+            activeDictBlock.symbol.children.push(labelSymbol);
+            activeDictBlock.activeChildLabel = labelSymbol;
+            activeDictBlock.lastCodePos = colonEndPos;
+          } else if (labelName.startsWith('.') && activeLabel) {
+            closeChildLabel(activeLabel);
+            activeLabel.symbol.children.push(labelSymbol);
+            activeLabel.activeChildLabel = labelSymbol;
+            activeLabel.lastCodePos = colonEndPos;
+          } else {
+            closeActiveLabel();
+            symbols.push(labelSymbol);
+            activeLabel = { symbol: labelSymbol, lastCodePos: colonEndPos, activeChildLabel: null };
+          }
+        }
+
+        const rest = trimmedRight.slice(pos);
+        if (!rest) continue;
+
+        // Section directives close open label or implicit dictionary-macro spans.
+        if (/^\.(?:text|data|bss|rodata|section)\b/i.test(rest)) {
+          closeActiveLabel();
+          closeActiveDictBlock();
+          continue;
+        }
+
+        // `.equ`, `.eqv`, `.set` constant definitions.
+        const equMatch = rest.match(/^(\.?(?:equ|eqv|set))[ \t]+([A-Za-z_.$][\w.$]*)[ \t]*,[ \t]*(.+)$/i);
+        if (equMatch) {
+          const name = equMatch[2];
+          const nameStartCol = pos + rest.indexOf(name, equMatch[1].length);
+          const expr = equMatch[3].trim();
+          const sym = new vscode.DocumentSymbol(
+            name,
+            `= ${expr}`,
+            vscode.SymbolKind.Constant,
+            new vscode.Range(lineNumber, pos, lineNumber, trimmedRight.length),
+            new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + name.length)
+          );
+          if (activeDictBlock) {
+            closeChildLabel(activeDictBlock);
+            activeDictBlock.symbol.children.push(sym);
+            activeDictBlock.lastCodePos = lineEndPos;
+          } else {
+            closeActiveLabel();
+            symbols.push(sym);
+          }
+          continue;
+        }
+
+        // ARM register alias directive (`NAME .req rN`).
+        if (architecture === 'ARM') {
+          const reqMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]+\.req[ \t]+([A-Za-z0-9_]+)\b/i);
+          if (reqMatch) {
+            const name = reqMatch[1];
+            const sym = new vscode.DocumentSymbol(
+              name,
+              `.req ${reqMatch[2]}`,
+              vscode.SymbolKind.Constant,
+              new vscode.Range(lineNumber, pos, lineNumber, trimmedRight.length),
+              new vscode.Range(lineNumber, pos, lineNumber, pos + name.length)
+            );
+            if (activeDictBlock) {
+              closeChildLabel(activeDictBlock);
+              activeDictBlock.symbol.children.push(sym);
+              activeDictBlock.lastCodePos = lineEndPos;
+            } else {
+              closeActiveLabel();
+              symbols.push(sym);
+            }
+            continue;
+          }
+        }
+
+        // GAS symbol assignment (`NAME = expr`), excluding location-counter updates (`. = ...`).
+        const assignMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]*=[ \t]*([^=].*)$/);
+        if (assignMatch && assignMatch[1] !== '.') {
+          const name = assignMatch[1];
+          const expr = assignMatch[2].trim();
+          const sym = new vscode.DocumentSymbol(
+            name,
+            `= ${expr}`,
+            vscode.SymbolKind.Constant,
+            new vscode.Range(lineNumber, pos, lineNumber, trimmedRight.length),
+            new vscode.Range(lineNumber, pos, lineNumber, pos + name.length)
+          );
+          if (activeDictBlock) {
+            closeChildLabel(activeDictBlock);
+            activeDictBlock.symbol.children.push(sym);
+            activeDictBlock.lastCodePos = lineEndPos;
+          } else {
+            closeActiveLabel();
+            symbols.push(sym);
+          }
+          continue;
+        }
+
+        // Explicit block-closing AmForth32 `END <Label>` macro.
+        if (/^END\b/i.test(rest)) {
+          if (activeDictBlock) closeActiveDictBlock(lineEndPos);
+          continue;
+        }
+
+        // RISC-V `CSR <num>, <name>` word definition macro (`rv/macros.inc`).
+        if (architecture === 'RISC-V') {
+          const csrMatch = rest.match(/^CSR[ \t]+([^,\s]+)[ \t]*,[ \t]*([A-Za-z_.$][\w.$]*)\b/i);
+          if (csrMatch) {
+            closeActiveLabel();
+            closeActiveDictBlock();
+            const csrNum = csrMatch[1].trim();
+            const csrName = csrMatch[2];
+            const nameStartCol = pos + rest.indexOf(csrName, rest.indexOf(',') + 1);
+            const detailParts = ['CSR', csrNum];
+            const stackEffect = extractAssemblyStackEffect(comment);
+            if (stackEffect) detailParts.push(stackEffect);
+            symbols.push(new vscode.DocumentSymbol(
+              csrName,
+              detailParts.join(' · '),
+              vscode.SymbolKind.Function,
+              new vscode.Range(lineNumber, pos, lineNumber, trimmedRight.length),
+              new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + csrName.length)
+            ));
+            continue;
+          }
+        }
+
+        // AmForth32 dictionary macros with a quoted Forth word name
+        // (e.g. `CODEWORD "+", PLUS`, `CODEWORD "><" WORDSWAP`, `IMMED "\x3b", SEMICOLON`).
+        const quotedDictMatch = rest.match(/^([A-Za-z_][A-Za-z0-9_]*)[ \t]+"((?:\\.|[^"\\])*)"(?:(?:[ \t]*,[ \t]*|[ \t]+)([^\s,]+))?(?:[ \t]*,[ \t]*(.*))?$/);
+        if (quotedDictMatch) {
+          const macroName = quotedDictMatch[1];
+          const macroUpper = macroName.toUpperCase();
+          const macroLower = macroName.toLowerCase();
+          const symArg = quotedDictMatch[3]?.trim() || '';
+          const isKnownDict = !ASSEMBLY_NON_DICT_MACROS.has(macroUpper) && (
+            ASSEMBLY_BLOCK_DICT_MACROS.has(macroUpper)
+            || ASSEMBLY_SINGLE_LINE_DICT_MACROS.has(macroUpper)
+            || (symArg && workspaceMacros.has(macroLower))
+          );
+          if (isKnownDict) {
+            closeActiveLabel();
+            closeActiveDictBlock();
+            const rawQuoted = quotedDictMatch[2];
+            const wordName = unescapeAsmString(rawQuoted).trim();
+            const extraArg = quotedDictMatch[4]?.trim() || '';
+            const displayName = wordName || symArg || macroName;
+
+            let selStartCol = pos;
+            let selEndCol = pos + macroName.length;
+            if (wordName) {
+              const quoteStart = rest.indexOf('"', macroName.length);
+              selStartCol = pos + quoteStart + 1;
+              selEndCol = selStartCol + rawQuoted.length;
+            } else if (symArg) {
+              const symIdx = rest.indexOf(symArg, macroName.length);
+              if (symIdx >= 0) {
+                selStartCol = pos + symIdx;
+                selEndCol = selStartCol + symArg.length;
+              }
+            }
+
+            const detailParts = [macroUpper];
+            if (wordName && symArg && symArg.toLowerCase() !== wordName.toLowerCase()) {
+              detailParts.push(symArg);
+            }
+            if (extraArg && ASSEMBLY_SINGLE_LINE_DICT_MACROS.has(macroUpper)) {
+              detailParts.push(`= ${extraArg}`);
+            }
+            const stackEffect = extractAssemblyStackEffect(comment);
+            if (stackEffect) detailParts.push(stackEffect);
+
+            const dictSymbol = new vscode.DocumentSymbol(
+              displayName,
+              detailParts.join(' · '),
+              symbolKindForAssemblyMacro(macroUpper),
+              new vscode.Range(lineNumber, pos, lineNumber, trimmedRight.length),
+              new vscode.Range(lineNumber, selStartCol, lineNumber, selEndCol)
+            );
+            symbols.push(dictSymbol);
+            if (!ASSEMBLY_SINGLE_LINE_DICT_MACROS.has(macroUpper)) {
+              activeDictBlock = { symbol: dictSymbol, lastCodePos: lineEndPos, activeChildLabel: null };
+            }
+            continue;
+          }
+        }
+
+        // Ordinary assembly instruction or directive line extends the active enclosing span.
+        if (activeDictBlock) activeDictBlock.lastCodePos = lineEndPos;
+        else if (activeLabel) activeLabel.lastCodePos = lineEndPos;
+      }
+
+      if (activeMacro) extendRange(activeMacro.symbol, lastNonEmptyPos);
+      closeActiveDictBlock();
+      closeActiveLabel();
+      return symbols;
+    }
+  };
+}
+
+// =============================================================================
 // Editor Visual Aids: RISC-V Register Inlay Hints & Forth Pass-Through Styling
 // =============================================================================
 
@@ -1648,7 +2391,7 @@ function registerForthPassthroughDecorator(context) {
  * Extension activation entry point: loads architecture tables, installs the
  * Forth pass-through decorator, configures automatic language assignment for
  * Forth and assembler files, and registers all hover, completion, definition,
- * signature help, semantic token, and inlay hint providers.
+ * signature help, document symbol, semantic token, and inlay hint providers.
  */
 function activate(context) {
   const assemblyData = loadAssemblyData();
@@ -1717,8 +2460,14 @@ function activate(context) {
   const rvMacros = makeMacroProvider(context, 'RISC-V');
   const armSignatureHelp = makeAssemblySignatureHelpProvider(armData, armMacros);
   const rvSignatureHelp = makeAssemblySignatureHelpProvider(rvData, rvMacros);
+  const forthDocumentSymbols = makeForthDocumentSymbolProvider();
+  const armDocumentSymbols = makeAssemblyDocumentSymbolProvider('ARM', armMacros);
+  const rvDocumentSymbols = makeAssemblyDocumentSymbolProvider('RISC-V', rvMacros);
   const signatureHelpMetadata = { triggerCharacters: [' ', '\t', ','], retriggerCharacters: [' ', '\t', ','] };
   context.subscriptions.push(
+    vscode.languages.registerDocumentSymbolProvider('amforth-forth', forthDocumentSymbols),
+    vscode.languages.registerDocumentSymbolProvider('amforth-arm-asm', armDocumentSymbols),
+    vscode.languages.registerDocumentSymbolProvider('amforth-rv-asm', rvDocumentSymbols),
     vscode.languages.registerSignatureHelpProvider('amforth-arm-asm', armSignatureHelp, signatureHelpMetadata),
     vscode.languages.registerSignatureHelpProvider('amforth-rv-asm', rvSignatureHelp, signatureHelpMetadata),
     vscode.languages.registerHoverProvider('amforth-arm-asm', armMacros),
