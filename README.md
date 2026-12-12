@@ -1,6 +1,6 @@
 # amforth32 Forth and ARM/RISC-V Assembly
 
-VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, hover help, and dictionary navigation; it does not assemble or run source files.
+VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, signature help, hover help, and dictionary navigation; it does not assemble or run source files.
 
 
 ## Languages and file assignment
@@ -35,7 +35,7 @@ The language modes provide architecture-appropriate line and block comments, bra
 ![hilite-rv](doc/img/hilite-rv.png)
 
 
-## Completions and hover help
+## Completions, signature help, and hover help
 
 Forth completion shows the word's stack effect and description when provided; hover shows those details and its TOC source location.
 
@@ -46,7 +46,9 @@ Assembly completions include supported instructions, directives with syntax and 
 
 ![Completion RISC-V](doc/img/comp-rv.png)
 
-Macros declared in workspace `macros.inc` files are available for assembly completion and hover help. Their declaration arguments and nearby comment description are shown when available. Files under `arm/` and `rv/` contribute to the matching architecture's macro set; a macro from `core/macros.inc` can serve as a shared definition.
+Macros declared in workspace `macros.inc` files are available for assembly completion, signature help, and hover help. Their declaration arguments and nearby comment description are shown when available. Files under `arm/` and `rv/` contribute to the matching architecture's macro set; a macro from `core/macros.inc` can serve as a shared definition.
+
+Signature help triggers in ARM and RISC-V assembly as you type spaces and commas after an instruction, assembler directive, or workspace `.macro` name (such as `CODEWORD`, `COLON`, or `CONSTANT`), displaying operand syntax and highlighting the active parameter.
 
 ![Completion macros](doc/img/comp-macro.png)
 
@@ -91,8 +93,8 @@ Syntax coloring is handled by the TextMate grammars in `syntaxes/`: `arm.tmLangu
 
 Editor intelligence is registered in `extension.js` as language providers:
 
-* Architecture-specific assembly tables and completion providers supply instruction and directive help, operand-aware register and label suggestions, and ARM/RISC-V register mappings.
-* Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup. The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, and hover.
+* Architecture-specific assembly tables, completion providers, and signature-help providers supply instruction and directive help, active-parameter hints, operand-aware register and label suggestions, and ARM/RISC-V register mappings.
+* Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup. The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, signature help, and hover.
 * An inlay-hint provider annotates RISC-V registers used by the Forth engine. TextMate grammars do static lexical highlighting; macro names are added with semantic tokens at runtime.
 
 Workspace-backed data is cached after reading and watched for create, change, and delete events, so edits to TOCs, symbol files, and macro includes refresh subsequent lookups. Keep architecture-specific behavior in the corresponding provider or grammar, and keep language IDs and manifest paths aligned with files on disk when adding a language feature.

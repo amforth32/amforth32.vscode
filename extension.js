@@ -287,8 +287,14 @@ function instructionDetails(token, architecture) {
     if (/^(bfc|bfi|sbfx|ubfx)$/.test(token)) {
       return { format: 'BFC Rd, #lsb, #width  |  BFI Rd, Rn, #lsb, #width  |  SBFX/UBFX Rd, Rn, #lsb, #width', addressing: 'Register operands with immediate bit position and width; no memory addressing.' };
     }
-    if (/^(clz|rev|rev16|revsh|sxtb|sxth)$/.test(token)) {
+    if (/^(clz|rev|rev16|revsh|sxtb|sxth|uxtb|uxth)$/.test(token)) {
       return { format: `${token.toUpperCase()} Rd, Rm`, addressing: 'Register operands only; no memory addressing.' };
+    }
+    if (/^(movw|movt)$/.test(token)) {
+      return { format: `${token.toUpperCase()} Rd, #imm16`, addressing: '16-bit immediate operand; no memory addressing.' };
+    }
+    if (/^(tbb|tbh)$/.test(token)) {
+      return { format: token === 'tbb' ? 'TBB [Rn, Rm]' : 'TBH [Rn, Rm, LSL #1]', addressing: 'Base register Rn and index register Rm addressing a PC-relative branch offset table.' };
     }
     if (/^(mla|mls)$/.test(token)) {
       return { format: `${token.toUpperCase()} Rd, Rn, Rm, Ra`, addressing: 'Register operands only; no memory addressing.' };
@@ -790,16 +796,31 @@ function getAssemblyInstructionNames(table, architecture) {
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
+const armConditionPattern = '(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)';
+const armBranchConditionRe = new RegExp(`^b${armConditionPattern}$`);
+const armMultipleRe = new RegExp(`^(ldm|stm)(?:ia|ib|da|db)(?:${armConditionPattern})?$`);
+const armConditionSuffixRe = new RegExp(`^(.+?)(${armConditionPattern})$`);
+const armFlagConditionSuffixRe = new RegExp(`^(.+?)s(${armConditionPattern})?$`);
+
+function resolveArmMnemonic(mnemonic) {
+  const clean = mnemonic.toLowerCase().replace(/\.(?:w|n)$/, '');
+  if (arm[clean]) return clean;
+  if (armBranchConditionRe.test(clean)) return 'b';
+  if (/^it[te]{1,3}$/.test(clean)) return 'it';
+  const multiple = clean.match(armMultipleRe);
+  if (multiple) return multiple[1];
+  const condMatch = clean.match(armConditionSuffixRe);
+  if (condMatch && arm[condMatch[1]]) return condMatch[1];
+  const flagMatch = clean.match(armFlagConditionSuffixRe);
+  if (flagMatch && arm[flagMatch[1]]) return flagMatch[1];
+  return undefined;
+}
+
 function getAssemblyInstructionInfo(table, architecture, mnemonic) {
   if (table[mnemonic]) return table[mnemonic];
   if (architecture !== 'ARM') return undefined;
-  if (/^b(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$/.test(mnemonic)) return table.b;
-  const multiple = mnemonic.match(/^(ldm|stm)(?:ia|ib|da|db)$/);
-  if (multiple) return table[multiple[1]];
-  const it = mnemonic.match(/^it[te]{1,3}$/);
-  if (it) return table.it;
-  const flagVariant = mnemonic.match(/^(.+)s$/);
-  return flagVariant ? table[flagVariant[1]] : undefined;
+  const base = resolveArmMnemonic(mnemonic);
+  return base ? table[base] : undefined;
 }
 
 function makeAssemblyCompletionProvider(table, architecture, symbolProvider) {
@@ -919,8 +940,10 @@ function makeMacroProvider(context, architecture) {
             const match = lines[i].match(/^\s*\.macro\s+([A-Za-z_.$][\w.$]*)(.*)$/i);
             if (!match) continue;
             const name = match[1];
-            const args = match[2].replace(/(?:\/\/|#|@|;)\s*.*$/, '').trim();
-            let description = lines[i].match(/(?:\/\/|#|@|;)\s*(.*)$/)?.[1]?.trim() || '';
+            const args = match[2].replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?:\/\/|#|@|;)\s*.*$/, '').trim();
+            let description = lines[i].match(/(?:\/\/|#|@|;)\s*(.*)$/)?.[1]?.trim()
+              || lines[i].match(/\/\*\s*(.*?)\s*\*\//)?.[1]?.trim()
+              || '';
             if (!description) {
               for (let j = i - 1; j >= 0 && j >= i - 3; j--) {
                 const comment = lines[j].match(/^\s*(?:\/\/|#|@|;)\s*(.*)$/);
@@ -986,7 +1009,974 @@ function makeMacroProvider(context, architecture) {
       });
     },
     provideDocumentSemanticTokens: document => tokens(document, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length))),
-    provideDocumentRangeSemanticTokens: (document, range) => tokens(document, range)
+    provideDocumentRangeSemanticTokens: (document, range) => tokens(document, range),
+    getMacros
+  };
+}
+
+function buildSignature(head, params, documentation, separator = ', ') {
+  let label = head;
+  const parameterInfos = [];
+  if (params.length > 0) label += ' ';
+  for (let i = 0; i < params.length; i += 1) {
+    if (i > 0) label += separator;
+    const entry = params[i];
+    const [text, doc] = Array.isArray(entry) ? entry : [entry, undefined];
+    const start = label.length;
+    label += text;
+    const end = label.length;
+    parameterInfos.push(new vscode.ParameterInformation([start, end], doc));
+  }
+  const signature = new vscode.SignatureInformation(label, documentation);
+  signature.parameters = parameterInfos;
+  return signature;
+}
+
+function buildDirectiveSignature(format, description) {
+  const headMatch = format.match(/^(\S+)(\s+)([\s\S]+)$/);
+  if (!headMatch) {
+    return { signature: new vscode.SignatureInformation(format, description), variadic: false };
+  }
+  const bodyOffset = headMatch[1].length + headMatch[2].length;
+  const body = headMatch[3];
+  const parameters = [];
+  let variadic = false;
+
+  if (body.includes(',')) {
+    let partStart = 0;
+    for (let i = 0; i <= body.length; i += 1) {
+      if (i === body.length || body[i] === ',') {
+        let start = partStart;
+        let end = i;
+        while (start < end && /[\s[\]]/.test(body[start])) start += 1;
+        while (end > start && /[\s[\]]/.test(body[end - 1])) end -= 1;
+        if (end > start) {
+          const text = body.slice(start, end);
+          if (text.endsWith('...')) variadic = true;
+          parameters.push(new vscode.ParameterInformation([bodyOffset + start, bodyOffset + end]));
+        }
+        partStart = i + 1;
+      }
+    }
+  } else if (headMatch[1].toLowerCase() === '.macro') {
+    const firstSpace = body.search(/\s/);
+    if (firstSpace > 0) {
+      const restStart = body.slice(firstSpace).search(/\S/);
+      parameters.push(new vscode.ParameterInformation([bodyOffset, bodyOffset + firstSpace]));
+      if (restStart >= 0) {
+        const start = firstSpace + restStart;
+        parameters.push(new vscode.ParameterInformation([bodyOffset + start, bodyOffset + body.length]));
+        if (body.slice(start).includes('...')) variadic = true;
+      }
+    } else {
+      parameters.push(new vscode.ParameterInformation([bodyOffset, bodyOffset + body.length]));
+    }
+  } else {
+    parameters.push(new vscode.ParameterInformation([bodyOffset, bodyOffset + body.length]));
+  }
+
+  const signature = new vscode.SignatureInformation(format, description);
+  signature.parameters = parameters;
+  return { signature, variadic };
+}
+
+function parseMacroParameterRanges(rawArgs) {
+  const ranges = [];
+  let inDoubleQuote = false;
+  let inSingleQuote = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  const topLevelCommas = [];
+
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const ch = rawArgs[i];
+    if (inDoubleQuote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (inSingleQuote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '\'') inSingleQuote = false;
+      continue;
+    }
+    if (ch === '"') { inDoubleQuote = true; continue; }
+    if (ch === '\'') { inSingleQuote = true; continue; }
+    if (ch === '(') { parenDepth += 1; continue; }
+    if (ch === ')' && parenDepth > 0) { parenDepth -= 1; continue; }
+    if (ch === '[') { bracketDepth += 1; continue; }
+    if (ch === ']' && bracketDepth > 0) { bracketDepth -= 1; continue; }
+    if (ch === '{') { braceDepth += 1; continue; }
+    if (ch === '}' && braceDepth > 0) { braceDepth -= 1; continue; }
+    if (ch === ',' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      topLevelCommas.push(i);
+    }
+  }
+
+  if (topLevelCommas.length > 0) {
+    let start = 0;
+    for (const commaIndex of [...topLevelCommas, rawArgs.length]) {
+      let s = start;
+      let e = commaIndex;
+      while (s < e && /\s/.test(rawArgs[s])) s += 1;
+      while (e > s && /\s/.test(rawArgs[e - 1])) e -= 1;
+      if (e > s) ranges.push([s, e]);
+      start = commaIndex + 1;
+    }
+  } else {
+    // GAS also allows whitespace-separated macro parameters (for example `a b = 0`).
+    const tokens = [];
+    inDoubleQuote = false;
+    inSingleQuote = false;
+    parenDepth = 0;
+    bracketDepth = 0;
+    braceDepth = 0;
+    let tokenStart = -1;
+    for (let i = 0; i <= rawArgs.length; i += 1) {
+      const ch = i < rawArgs.length ? rawArgs[i] : ' ';
+      if (inDoubleQuote) {
+        if (ch === '\\') { i += 1; continue; }
+        if (ch === '"') inDoubleQuote = false;
+        continue;
+      }
+      if (inSingleQuote) {
+        if (ch === '\\') { i += 1; continue; }
+        if (ch === '\'') inSingleQuote = false;
+        continue;
+      }
+      if (ch === '"') { if (tokenStart < 0) tokenStart = i; inDoubleQuote = true; continue; }
+      if (ch === '\'') { if (tokenStart < 0) tokenStart = i; inSingleQuote = true; continue; }
+      if (ch === '(') { if (tokenStart < 0) tokenStart = i; parenDepth += 1; continue; }
+      if (ch === ')' && parenDepth > 0) { parenDepth -= 1; continue; }
+      if (ch === '[') { if (tokenStart < 0) tokenStart = i; bracketDepth += 1; continue; }
+      if (ch === ']' && bracketDepth > 0) { bracketDepth -= 1; continue; }
+      if (ch === '{') { if (tokenStart < 0) tokenStart = i; braceDepth += 1; continue; }
+      if (ch === '}' && braceDepth > 0) { braceDepth -= 1; continue; }
+      if (/\s/.test(ch) && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        if (tokenStart >= 0) {
+          tokens.push([tokenStart, i]);
+          tokenStart = -1;
+        }
+      } else if (tokenStart < 0) {
+        tokenStart = i;
+      }
+    }
+    for (const [s, e] of tokens) {
+      const text = rawArgs.slice(s, e);
+      const prev = ranges[ranges.length - 1];
+      if (prev && (text.startsWith('=') || rawArgs.slice(prev[0], prev[1]).endsWith('='))) {
+        prev[1] = e;
+      } else {
+        ranges.push([s, e]);
+      }
+    }
+  }
+  return ranges;
+}
+
+function buildMacroSignature(entry) {
+  const rawArgs = (entry.args || '').replace(/^\s*,\s*/, '').trim();
+  const label = rawArgs ? `${entry.name} ${rawArgs}` : entry.name;
+  const doc = new vscode.MarkdownString();
+  if (entry.description) doc.appendMarkdown(`${entry.description}\n\n`);
+  const sourceLabel = entry.source ? vscode.workspace.asRelativePath(entry.source, false) : 'macros.inc';
+  doc.appendMarkdown(`*AmForth macro from* \`${sourceLabel}\``);
+  doc.isTrusted = false;
+
+  const signature = new vscode.SignatureInformation(label, doc);
+  const parameters = [];
+  let variadic = false;
+  if (rawArgs) {
+    const argsOffset = entry.name.length + 1;
+    const ranges = parseMacroParameterRanges(rawArgs);
+    for (const [s, e] of ranges) {
+      parameters.push(new vscode.ParameterInformation([argsOffset + s, argsOffset + e]));
+    }
+    if (ranges.length > 0) {
+      const last = ranges[ranges.length - 1];
+      if (/:vararg\b/i.test(rawArgs.slice(last[0], last[1]))) variadic = true;
+    }
+  }
+  signature.parameters = parameters;
+  return { signature, variadic };
+}
+
+function getArmInstructionSignatures(rawToken) {
+  const base = resolveArmMnemonic(rawToken);
+  if (!base || !arm[base]) return undefined;
+  const mnem = rawToken.toUpperCase();
+  const [title, desc] = arm[base];
+  const doc = `${title}. ${desc}`;
+  const sig = params => buildSignature(mnem, params, doc);
+
+  if (/^(adc|add|and|bic|eor|orr|rsb|sbc|sub)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rn', 'First source register.'],
+          ['Operand2', 'Immediate value or optionally shifted register.']
+        ]),
+        sig([
+          ['Rd', 'Destination and first source register.'],
+          ['Operand2', 'Immediate value or optionally shifted register.']
+        ]),
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rn', 'First source register.'],
+          ['Rm', 'Second source register.'],
+          ['shift', 'Optional shift applied to Rm (LSL/LSR/ASR/ROR #n or RRX).']
+        ])
+      ],
+      selectSignature: ctx => (ctx.commaCount >= 3 ? 2 : undefined)
+    };
+  }
+  if (/^(lsl|lsr|asr|ror)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rm', 'Source register to shift.'],
+          ['shift', 'Immediate shift amount (#imm) or shift-count register (Rs).']
+        ]),
+        sig([
+          ['Rd', 'Destination and source register.'],
+          ['shift', 'Immediate shift amount (#imm) or shift-count register (Rs).']
+        ])
+      ]
+    };
+  }
+  if (/^(mov|mvn)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Operand2', 'Immediate value or source register.']
+        ])
+      ]
+    };
+  }
+  if (/^(movw|movt)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['#imm16', '16-bit immediate value (0..65535).']
+        ])
+      ]
+    };
+  }
+  if (/^(cmp|cmn|tst)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rn', 'First operand register.'],
+          ['Operand2', 'Immediate value or optionally shifted register.']
+        ]),
+        sig([
+          ['Rn', 'First operand register.'],
+          ['Rm', 'Second operand register.'],
+          ['shift', 'Optional shift applied to Rm (LSL/LSR/ASR/ROR #n or RRX).']
+        ])
+      ],
+      selectSignature: ctx => (ctx.commaCount >= 2 ? 1 : undefined)
+    };
+  }
+  if (base === 'mul') {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rn', 'First multiplicand register.'],
+          ['Rm', 'Second multiplicand register.']
+        ]),
+        sig([
+          ['Rd', 'Destination and first multiplicand register.'],
+          ['Rm', 'Second multiplicand register.']
+        ])
+      ]
+    };
+  }
+  if (/^(sdiv|udiv)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Quotient destination register.'],
+          ['Rn', 'Dividend register.'],
+          ['Rm', 'Divisor register.']
+        ])
+      ]
+    };
+  }
+  if (/^(mla|mls)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rn', 'First multiplicand register.'],
+          ['Rm', 'Second multiplicand register.'],
+          ['Ra', 'Accumulator register.']
+        ])
+      ]
+    };
+  }
+  if (base === 'bfc') {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['#lsb', 'Least significant bit position (0..31).'],
+          ['#width', 'Number of bits to clear (1..32-lsb).']
+        ])
+      ]
+    };
+  }
+  if (/^(bfi|sbfx|ubfx)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rn', 'Source register.'],
+          ['#lsb', 'Least significant bit position (0..31).'],
+          ['#width', 'Bit-field width (1..32-lsb).']
+        ])
+      ]
+    };
+  }
+  if (/^(clz|rev|rev16|revsh|sxtb|sxth|uxtb|uxth)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rm', 'Source register.']
+        ])
+      ]
+    };
+  }
+  if (base === 'pkhbt') {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['Rn', 'Source register for bottom halfword.'],
+          ['Rm', 'Source register for top halfword.'],
+          ['LSL #imm', 'Optional left shift applied to Rm (0..31).']
+        ])
+      ]
+    };
+  }
+  if (/^(ldr|str)(b|h|sb|sh)?$/.test(base)) {
+    const isLoad = base.startsWith('ldr');
+    const rtDoc = isLoad ? 'Destination register.' : 'Source register to store.';
+    const signatures = [
+      sig([
+        ['Rt', rtDoc],
+        ['[Rn{, offset}]{!}', 'Base register with optional immediate/register offset and write-back (!).']
+      ]),
+      sig([
+        ['Rt', rtDoc],
+        ['[Rn]', 'Base address register (updated after transfer).'],
+        ['offset', 'Post-index immediate offset added to Rn after transfer.']
+      ])
+    ];
+    if (base === 'ldr') {
+      signatures.push(sig([
+        ['Rt', rtDoc],
+        ['=expr', '32-bit constant or symbol address loaded via literal pool.']
+      ]));
+    }
+    return {
+      signatures,
+      selectSignature: ctx => {
+        if (ctx.commaCount >= 2) return 1;
+        if (base === 'ldr' && ctx.commaCount === 1 && ctx.currentOperand.startsWith('=')) return 2;
+        return undefined;
+      }
+    };
+  }
+  if (/^(ldm|stm)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rn{!}', 'Base address register with optional write-back (!).'],
+          ['{register-list}', 'Comma-separated list of registers in braces.']
+        ])
+      ]
+    };
+  }
+  if (/^(push|pop)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['{register-list}', 'Comma-separated list of registers in braces.']
+        ])
+      ]
+    };
+  }
+  if (base === 'adr') {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination register.'],
+          ['label', 'PC-relative target label.']
+        ])
+      ]
+    };
+  }
+  if (/^(b|bl)$/.test(base)) {
+    return {
+      signatures: [
+        sig([['label', 'PC-relative branch target label.']])
+      ]
+    };
+  }
+  if (/^(bx|blx)$/.test(base)) {
+    return {
+      signatures: [
+        sig([['Rm', 'Register containing target address (bit 0 must be 1 for Thumb).']])
+      ]
+    };
+  }
+  if (/^(cbz|cbnz)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['Rn', 'Low register (r0..r7) to test against zero.'],
+          ['label', 'Forward PC-relative branch target label.']
+        ])
+      ]
+    };
+  }
+  if (base === 'tbb') {
+    return {
+      signatures: [
+        sig([['[Rn, Rm]', 'Base register Rn and index register Rm into byte offset table.']])
+      ]
+    };
+  }
+  if (base === 'tbh') {
+    return {
+      signatures: [
+        sig([['[Rn, Rm, LSL #1]', 'Base register Rn and index register Rm into halfword offset table.']])
+      ]
+    };
+  }
+  if (base === 'it') {
+    return {
+      signatures: [
+        sig([['cond', 'Condition code for the first instruction in the IT block (for example, eq, ne, lt).']])
+      ]
+    };
+  }
+  if (base === 'mrs') {
+    return {
+      signatures: [
+        sig([
+          ['Rd', 'Destination general-purpose register.'],
+          ['spec_reg', 'Special register (APSR, IPSR, EPSR, XPSR, MSP, PSP, PRIMASK, BASEPRI, FAULTMASK, CONTROL).']
+        ])
+      ]
+    };
+  }
+  if (base === 'msr') {
+    return {
+      signatures: [
+        sig([
+          ['spec_reg', 'Special register to write.'],
+          ['Rn', 'Source general-purpose register.']
+        ])
+      ]
+    };
+  }
+  if (/^(cpsid|cpsie)$/.test(base)) {
+    return {
+      signatures: [
+        sig([['iflags', 'Interrupt mask flags (i for PRIMASK, f for FAULTMASK).']])
+      ]
+    };
+  }
+  if (/^(dmb|dsb|isb)$/.test(base)) {
+    return {
+      signatures: [
+        sig([['[option]', 'Optional barrier domain (defaults to SY).']])
+      ]
+    };
+  }
+  if (/^(svc|bkpt)$/.test(base)) {
+    return {
+      signatures: [
+        sig([['#imm8', '8-bit immediate value (0..255).']])
+      ]
+    };
+  }
+  if (/^(nop|wfe|wfi|sev|yield)$/.test(base)) {
+    return { signatures: [sig([])] };
+  }
+  return undefined;
+}
+
+function getRvInstructionSignatures(rawToken) {
+  const lower = rawToken.toLowerCase();
+  const base = lower === 'fence.i' ? 'fencei' : lower;
+  if (base === 'm' || !rv[base]) return undefined;
+  const mnem = rawToken.toUpperCase();
+  const [title, desc] = rv[base];
+  const doc = `${title}. ${desc}`;
+  const sig = params => buildSignature(mnem, params, doc);
+
+  if (/^(lui|auipc)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['imm20', '20-bit upper immediate.']
+        ])
+      ]
+    };
+  }
+  if (base === 'jal') {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Link register to receive PC+4.'],
+          ['label', 'PC-relative jump target label.']
+        ]),
+        sig([
+          ['label', 'PC-relative jump target label (pseudo-form links to ra).']
+        ])
+      ]
+    };
+  }
+  if (base === 'jalr') {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Link register to receive PC+4.'],
+          ['offset(rs1)', 'Signed 12-bit offset and base register.']
+        ]),
+        sig([
+          ['rd', 'Link register to receive PC+4.'],
+          ['rs1', 'Base register.'],
+          ['offset', 'Signed 12-bit immediate offset.']
+        ]),
+        sig([
+          ['rs1', 'Target register (pseudo-form links to ra with offset 0).']
+        ])
+      ],
+      selectSignature: ctx => (ctx.commaCount >= 2 ? 1 : undefined)
+    };
+  }
+  if (base === 'j') {
+    return { signatures: [sig([['label', 'PC-relative jump target label.']])] };
+  }
+  if (base === 'jr') {
+    return { signatures: [sig([['rs', 'Register containing target address.']])] };
+  }
+  if (/^(ret|nop|ecall|ebreak|fencei)$/.test(base)) {
+    return { signatures: [sig([])] };
+  }
+  if (base === 'call') {
+    return {
+      signatures: [
+        sig([['symbol', 'Far target symbol (link register defaults to ra).']]),
+        sig([
+          ['rd', 'Link register to receive return address.'],
+          ['symbol', 'Far target symbol.']
+        ])
+      ],
+      selectSignature: ctx => (ctx.commaCount >= 1 ? 1 : undefined)
+    };
+  }
+  if (base === 'tail') {
+    return { signatures: [sig([['symbol', 'Far tail-call target symbol.']])] };
+  }
+  if (base === 'jump') {
+    return {
+      signatures: [
+        sig([
+          ['symbol', 'Far target symbol.'],
+          ['rt', 'Scratch register used for address formation.']
+        ])
+      ]
+    };
+  }
+  if (/^(beq|bne|blt|bge|bltu|bgeu|ble|bgt|bleu|bgtu)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rs1', 'First register to compare.'],
+          ['rs2', 'Second register to compare.'],
+          ['label', 'PC-relative branch target label.']
+        ])
+      ]
+    };
+  }
+  if (/^(beqz|bnez|blez|bgez|bltz|bgtz)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rs', 'Register compared against zero.'],
+          ['label', 'PC-relative branch target label.']
+        ])
+      ]
+    };
+  }
+  if (/^(lb|lh|lw|lbu|lhu)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['offset(rs1)', 'Signed 12-bit byte offset and base register.']
+        ])
+      ]
+    };
+  }
+  if (/^(sb|sh|sw)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rs2', 'Source register to store.'],
+          ['offset(rs1)', 'Signed 12-bit byte offset and base register.']
+        ])
+      ]
+    };
+  }
+  if (/^(addi|slti|sltiu|xori|ori|andi)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['rs1', 'Source register.'],
+          ['imm', 'Signed 12-bit immediate (-2048..2047).']
+        ])
+      ]
+    };
+  }
+  if (/^(slli|srli|srai)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['rs1', 'Source register.'],
+          ['shamt', '5-bit shift amount (0..31).']
+        ])
+      ]
+    };
+  }
+  if (/^(add|sub|sll|slt|sltu|xor|srl|sra|or|and|mul|mulh|mulhsu|mulhu|div|divu|rem|remu|sgt)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['rs1', 'First source register.'],
+          ['rs2', 'Second source register.']
+        ])
+      ]
+    };
+  }
+  if (/^(csrrw|csrrs|csrrc)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register for previous CSR value.'],
+          ['csr', 'CSR name or 12-bit CSR address.'],
+          ['rs1', 'Source register value or bit mask.']
+        ])
+      ]
+    };
+  }
+  if (/^(csrrwi|csrrsi|csrrci)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register for previous CSR value.'],
+          ['csr', 'CSR name or 12-bit CSR address.'],
+          ['zimm', '5-bit unsigned immediate (0..31).']
+        ])
+      ]
+    };
+  }
+  if (base === 'li') {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['immediate', 'Immediate value to load.']
+        ])
+      ]
+    };
+  }
+  if (base === 'la') {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['symbol', 'Symbol whose address is loaded.']
+        ])
+      ]
+    };
+  }
+  if (base === 'lla') {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['local-symbol', 'Local symbol whose address is loaded.']
+        ])
+      ]
+    };
+  }
+  if (base === 'lga') {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['global-symbol', 'Global symbol whose address is loaded.']
+        ])
+      ]
+    };
+  }
+  if (/^(mv|not|neg|seqz|snez|sltz|sgtz)$/.test(base)) {
+    return {
+      signatures: [
+        sig([
+          ['rd', 'Destination register.'],
+          ['rs', 'Source register.']
+        ])
+      ]
+    };
+  }
+  if (base === 'fence') {
+    return {
+      signatures: [
+        sig([
+          ['pred', 'Predecessor ordering set (combinations of i, o, r, w).'],
+          ['succ', 'Successor ordering set (combinations of i, o, r, w).']
+        ]),
+        sig([])
+      ]
+    };
+  }
+  return undefined;
+}
+
+function isInsidePrecedingBlockComment(document, lineNumber, architecture) {
+  if (lineNumber <= 0) return false;
+  const textBefore = document.getText(new vscode.Range(new vscode.Position(0, 0), new vscode.Position(lineNumber, 0)));
+  if (!textBefore.includes('/*')) return false;
+  let inBlock = false;
+  let inDoubleQuote = false;
+  let inSingleQuote = false;
+  let atLineStart = true;
+
+  for (let i = 0; i < textBefore.length; i += 1) {
+    const ch = textBefore[i];
+    const next = textBefore[i + 1];
+    if (ch === '\n' || ch === '\r') {
+      inDoubleQuote = false;
+      inSingleQuote = false;
+      atLineStart = true;
+      continue;
+    }
+    if (inBlock) {
+      if (ch === '*' && next === '/') { inBlock = false; i += 1; }
+      continue;
+    }
+    if (inDoubleQuote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (inSingleQuote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '\'') inSingleQuote = false;
+      continue;
+    }
+    if (ch === '/' && next === '*') { inBlock = true; i += 1; atLineStart = false; continue; }
+    if ((ch === '/' && next === '/') || ch === ';' || ch === '@' || (ch === '#' && (architecture === 'RISC-V' || atLineStart))) {
+      while (i + 1 < textBefore.length && textBefore[i + 1] !== '\n' && textBefore[i + 1] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '"') { inDoubleQuote = true; atLineStart = false; continue; }
+    if (ch === '\'') { inSingleQuote = true; atLineStart = false; continue; }
+    if (ch !== ' ' && ch !== '\t') atLineStart = false;
+  }
+  return inBlock;
+}
+
+function parseAssemblyCallContext(document, position, architecture) {
+  let inBlock = isInsidePrecedingBlockComment(document, position.line, architecture);
+  const rawPrefix = document.lineAt(position.line).text.slice(0, position.character);
+
+  // Blank out closed block comments on the current line; bail if cursor is inside one.
+  let cleaned = '';
+  let inDoubleQuote = false;
+  let inSingleQuote = false;
+  for (let i = 0; i < rawPrefix.length; i += 1) {
+    const ch = rawPrefix[i];
+    const next = rawPrefix[i + 1];
+    if (inBlock) {
+      if (ch === '*' && next === '/') {
+        inBlock = false;
+        cleaned += '  ';
+        i += 1;
+      } else {
+        cleaned += ' ';
+      }
+      continue;
+    }
+    if (inDoubleQuote) {
+      cleaned += ch;
+      if (ch === '\\' && i + 1 < rawPrefix.length) { cleaned += next; i += 1; continue; }
+      if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (inSingleQuote) {
+      cleaned += ch;
+      if (ch === '\\' && i + 1 < rawPrefix.length) { cleaned += next; i += 1; continue; }
+      if (ch === '\'') inSingleQuote = false;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlock = true;
+      cleaned += '  ';
+      i += 1;
+      continue;
+    }
+    if (ch === '"') inDoubleQuote = true;
+    else if (ch === '\'') inSingleQuote = true;
+    cleaned += ch;
+  }
+  if (inBlock) return undefined;
+
+  let rest = cleaned.trimStart();
+  if (!rest || /^(?:#|\/\/|@|;)/.test(rest)) return undefined;
+
+  // Strip any leading labels on the same line (e.g., `loop: add r0, r1` or `1: lw s3, 0(s4)`).
+  let labelMatch;
+  while ((labelMatch = rest.match(/^(?:[A-Za-z_.$][\w.$]*|\d+):[ \t]*/))) {
+    rest = rest.slice(labelMatch[0].length);
+  }
+  if (!rest || /^(?:#|\/\/|@|;)/.test(rest)) return undefined;
+
+  const headMatch = rest.match(/^(\.?[A-Za-z_.$][\w.$]*)([ \t]+)([\s\S]*)$/);
+  if (!headMatch) return undefined;
+
+  const token = headMatch[1];
+  const tokenLower = token.toLowerCase();
+  const operandsPrefix = headMatch[3];
+  const allowAtInOperands = tokenLower === '.type' || tokenLower === '.section';
+
+  let commaCount = 0;
+  let lastCommaIndex = -1;
+  inDoubleQuote = false;
+  inSingleQuote = false;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+
+  for (let i = 0; i < operandsPrefix.length; i += 1) {
+    const ch = operandsPrefix[i];
+    const next = operandsPrefix[i + 1];
+    if (inDoubleQuote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (inSingleQuote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '\'') inSingleQuote = false;
+      continue;
+    }
+    if ((ch === '/' && next === '/') || ch === ';' || (ch === '#' && architecture === 'RISC-V') || (ch === '@' && !allowAtInOperands)) {
+      return undefined;
+    }
+    if (ch === '"') { inDoubleQuote = true; continue; }
+    if (ch === '\'') { inSingleQuote = true; continue; }
+    if (ch === '(') { parenDepth += 1; continue; }
+    if (ch === ')' && parenDepth > 0) { parenDepth -= 1; continue; }
+    if (ch === '[') { bracketDepth += 1; continue; }
+    if (ch === ']' && bracketDepth > 0) { bracketDepth -= 1; continue; }
+    if (ch === '{') { braceDepth += 1; continue; }
+    if (ch === '}' && braceDepth > 0) { braceDepth -= 1; continue; }
+    if (ch === ',' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      commaCount += 1;
+      lastCommaIndex = i;
+    }
+  }
+
+  const currentOperand = operandsPrefix.slice(lastCommaIndex + 1).trimStart();
+  return { token, tokenLower, operandsPrefix, commaCount, currentOperand };
+}
+
+function makeAssemblySignatureHelpProvider(architecture, macroProvider) {
+  const directives = assemblyDirectives[architecture];
+  const directiveSignatures = new Map();
+  for (const [name, [format, description]] of Object.entries(directives)) {
+    directiveSignatures.set(name, buildDirectiveSignature(format, description));
+  }
+
+  return {
+    async provideSignatureHelp(document, position, _token, context) {
+      const callCtx = parseAssemblyCallContext(document, position, architecture);
+      if (!callCtx) return undefined;
+
+      let signatures;
+      let variadic = false;
+      let selectSignature;
+      let activeParameter = callCtx.commaCount;
+
+      const directiveEntry = directiveSignatures.get(callCtx.tokenLower);
+      if (directiveEntry) {
+        signatures = [directiveEntry.signature];
+        variadic = directiveEntry.variadic;
+        if (callCtx.tokenLower === '.macro') {
+          activeParameter = callCtx.commaCount > 0 || /^\S+\s/.test(callCtx.operandsPrefix.trimStart()) ? 1 : 0;
+        }
+      } else {
+        const macroEntry = (await macroProvider.getMacros()).get(callCtx.tokenLower);
+        if (macroEntry) {
+          const built = buildMacroSignature(macroEntry);
+          signatures = [built.signature];
+          variadic = built.variadic;
+        } else {
+          const inst = architecture === 'ARM'
+            ? getArmInstructionSignatures(callCtx.token)
+            : getRvInstructionSignatures(callCtx.token);
+          if (!inst) return undefined;
+          signatures = inst.signatures;
+          selectSignature = inst.selectSignature;
+        }
+      }
+
+      if (!signatures || signatures.length === 0) return undefined;
+
+      const preferred = selectSignature ? selectSignature(callCtx) : undefined;
+      let activeSignature = preferred !== undefined ? preferred : 0;
+      if (preferred === undefined && context?.isRetrigger && context.activeSignatureHelp) {
+        const previousIndex = context.activeSignatureHelp.activeSignature;
+        const previousSig = context.activeSignatureHelp.signatures?.[previousIndex];
+        const matchingIndex = previousSig
+          ? signatures.findIndex(candidate => candidate.label === previousSig.label)
+          : -1;
+        if (matchingIndex >= 0 && (activeParameter < signatures[matchingIndex].parameters.length || signatures[matchingIndex].parameters.length === 0)) {
+          activeSignature = matchingIndex;
+        }
+      }
+      if (activeSignature < 0 || activeSignature >= signatures.length) activeSignature = 0;
+
+      const chosen = signatures[activeSignature];
+      if (variadic && chosen.parameters.length > 0 && activeParameter >= chosen.parameters.length) {
+        activeParameter = chosen.parameters.length - 1;
+      }
+
+      const help = new vscode.SignatureHelp();
+      help.signatures = signatures;
+      help.activeSignature = activeSignature;
+      help.activeParameter = activeParameter;
+      return help;
+    }
   };
 }
 
@@ -1128,7 +2118,12 @@ function activate(context) {
   const rvCompletions = makeAssemblyCompletionProvider(rv, 'RISC-V', symbolProvider);
   const armMacros = makeMacroProvider(context, 'ARM');
   const rvMacros = makeMacroProvider(context, 'RISC-V');
+  const armSignatureHelp = makeAssemblySignatureHelpProvider('ARM', armMacros);
+  const rvSignatureHelp = makeAssemblySignatureHelpProvider('RISC-V', rvMacros);
+  const signatureHelpMetadata = { triggerCharacters: [' ', '\t', ','], retriggerCharacters: [' ', '\t', ','] };
   context.subscriptions.push(
+    vscode.languages.registerSignatureHelpProvider('amforth-arm-asm', armSignatureHelp, signatureHelpMetadata),
+    vscode.languages.registerSignatureHelpProvider('amforth-rv-asm', rvSignatureHelp, signatureHelpMetadata),
     vscode.languages.registerHoverProvider('amforth-arm-asm', armMacros),
     vscode.languages.registerHoverProvider('amforth-rv-asm', rvMacros),
     vscode.languages.registerCompletionItemProvider('amforth-arm-asm', armMacros, ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'),
