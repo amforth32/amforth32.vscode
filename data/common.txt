@@ -1,0 +1,37 @@
+# Shared AmForth32 assembler reference data
+# Format: [section] headers, '#' comment lines, fields separated by ' || '
+
+[forth-register-roles]
+# name || role
+FW  || Forth working register, current execution token or PFA pointer.
+FIP || Forth instruction pointer, next word to be executed.
+TOS || Top-of-stack value for the data stack.
+DSP || Data stack pointer.
+RSP || Return stack pointer.
+UP  || User-area pointer for the current task.
+DBG || Debugger action register (if WANT_DEBUGGER).
+
+[directives]
+# directive || syntax || description
+.align   || .align alignment[, fill[, max]]      || Pad the current section to an alignment boundary; `.align` semantics can vary by target.
+.ascii   || .ascii "string"[, "string"...]       || Emit string bytes without adding a terminating NUL.
+.asciz   || .asciz "string"[, "string"...]       || Emit NUL-terminated strings.
+.balign  || .balign bytes[, fill[, max]]         || Align the location counter to a byte boundary, with optional fill and maximum skip.
+.bss     || .bss                                 || Switch to the BSS section for zero-initialized data.
+.byte    || .byte expression[, expression...]    || Emit one byte for each expression.
+.data    || .data                                || Switch to the data section.
+.equ     || .equ symbol, expression              || Define a symbol as an absolute expression (global).
+.eqv     || .eqv symbol, expression              || Define a symbol as an absolute expression (local to the file).
+.extern  || .extern symbol[, symbol...]          || Declare symbols that are defined in another object file.
+.global  || .global symbol[, symbol...]          || Make symbols visible to the linker.
+.globl   || .globl symbol[, symbol...]           || Alias for `.global`; make symbols visible to the linker.
+.include || .include "filename"                  || Insert another assembly source file at this location.
+.macro   || .macro name [parameters...]          || Begin a macro definition; terminate its body with `.endm`.
+.section || .section name[, "flags"[, @type]]    || Switch to or create a named section.
+.set     || .set symbol, expression              || Set a symbol to an expression; it may be reassigned.
+.size    || .size symbol, expression             || Set the size recorded for a symbol.
+.space   || .space size[, fill]                  || Advance by a number of bytes, optionally filling them with a value.
+.string  || .string "string"[, "string"...]      || Emit strings with a terminating NUL byte.
+.text    || .text                                || Switch to the text section.
+.type    || .type symbol, @function|@object      || Set a symbol's type in the object symbol table.
+.word    || .word expression[, expression...]    || Emit target-sized word values.

@@ -1,0 +1,434 @@
+# ARM Cortex-M instruction, register, and directive reference
+# Authoritative source: doc/arm-cortex-m-refcard.html
+# ARMv7-M / ARMv7E-M (Cortex-M3 / Cortex-M4 / Cortex-M4F) — Thumb & Thumb-2 (UAL)
+# Format: [section] headers, '#' comment lines, fields separated by ' || '
+
+[meta]
+summary || ARMv7-M / ARMv7E-M (Cortex-M3 / Cortex-M4 / Cortex-M4F) — Thumb & Thumb-2 (UAL).
+
+[instructions]
+# syntax || expression || description || flags || notes
+
+# --- MOVE ---
+MOV{S} Rd, Rm                   || Rd := Rm                        || Copy register                                                    || N Z (S)      || 16/32-bit; 16-bit MOV allows Hi regs
+MOV{S} Rd, #<const>             || Rd := const                     || Move modified immediate                                          || N Z C* (S)   || 16/32-bit; C updated only on 32-bit S
+MOVW Rd, #<imm16>               || Rd := ZeroExtend(imm16)         || Move 16-bit immediate to low halfword, zero high halfword        || —            || 32-bit; imm 0..65535
+MOVT Rd, #<imm16>               || Rd[31:16] := imm16              || Move 16-bit immediate to top halfword (low unchanged)            || —            || 32-bit; imm 0..65535
+MVN{S} Rd, Rm {, <shift>}       || Rd := ~Rm{shifted}              || Bitwise NOT of register (optionally shifted)                     || N Z C (S)    || 16/32-bit
+MVN{S} Rd, #<const>             || Rd := ~const                    || Bitwise NOT of modified immediate                                || N Z C (S)    || 32-bit
+ADR Rd, <label>                 || Rd := Align(PC, 4) ± imm        || Form PC-relative address                                         || —            || 16/32-bit; ±4095 B
+
+# --- ARITHMETIC ---
+ADD{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn + Rm{shifted}          || Add register (optionally shifted)                                || N Z C V (S)  || 16/32-bit
+ADD{S} {Rd,} Rn, #<const>       || Rd := Rn + const                || Add modified immediate                                           || N Z C V (S)  || 16/32-bit
+ADD Rd, SP, #<imm>              || Rd := SP + imm                  || Form address from SP plus immediate                              || N Z C V (32-bit S) || 16/32-bit; 16-bit form has no S
+ADD SP, SP, #<imm>              || SP := SP + imm                  || Increment stack pointer                                          || —            || 16/32-bit; deallocate stack frame
+ADDW Rd, Rn, #<imm12>           || Rd := Rn + imm12                || Add 12-bit unsigned immediate (wide)                             || —            || 32-bit; imm 0..4095
+ADC{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn + Rm{shifted} + C      || Add register with carry                                          || N Z C V (S)  || 16/32-bit
+ADC{S} {Rd,} Rn, #<const>       || Rd := Rn + const + C            || Add modified immediate with carry                                || N Z C V (S)  || 32-bit
+SUB{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn - Rm{shifted}          || Subtract register (optionally shifted)                           || N Z C V (S)  || 16/32-bit
+SUB{S} {Rd,} Rn, #<const>       || Rd := Rn - const                || Subtract modified immediate                                      || N Z C V (S)  || 16/32-bit
+SUB SP, SP, #<imm>              || SP := SP - imm                  || Decrement stack pointer                                          || —            || 16/32-bit; allocate stack frame
+SUBW Rd, Rn, #<imm12>           || Rd := Rn - imm12                || Subtract 12-bit unsigned immediate (wide)                        || —            || 32-bit; imm 0..4095
+SBC{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn - Rm{shifted} - !C     || Subtract register with borrow                                    || N Z C V (S)  || 16/32-bit
+SBC{S} {Rd,} Rn, #<const>       || Rd := Rn - const - !C           || Subtract modified immediate with borrow                          || N Z C V (S)  || 32-bit
+RSB{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rm{shifted} - Rn          || Reverse subtract register                                        || N Z C V (S)  || 32-bit
+RSB{S} {Rd,} Rn, #<const>       || Rd := const - Rn                || Reverse subtract modified immediate (imm #0 = NEG)               || N Z C V (S)  || 16-bit (#0) / 32-bit
+
+# --- MULTIPLY & DIVIDE ---
+MUL{S} {Rd,} Rn, Rm             || Rd := (Rn * Rm)[31:0]           || 32×32-bit multiply (low 32 bits)                                 || N Z (16-bit S) || 16/32-bit; 32-bit MUL has no S
+MLA Rd, Rn, Rm, Ra              || Rd := (Ra + Rn * Rm)[31:0]      || 32-bit multiply-accumulate                                       || —            || 32-bit
+MLS Rd, Rn, Rm, Ra              || Rd := (Ra - Rn * Rm)[31:0]      || 32-bit multiply-subtract                                         || —            || 32-bit
+UMULL RdLo, RdHi, Rn, Rm        || RdHi:RdLo := u64(Rn * Rm)       || Unsigned 32×32→64-bit multiply                                   || —            || 32-bit
+UMLAL RdLo, RdHi, Rn, Rm        || RdHi:RdLo += u64(Rn * Rm)       || Unsigned 32×32→64-bit multiply-accumulate                        || —            || 32-bit
+SMULL RdLo, RdHi, Rn, Rm        || RdHi:RdLo := s64(Rn * Rm)       || Signed 32×32→64-bit multiply                                     || —            || 32-bit
+SMLAL RdLo, RdHi, Rn, Rm        || RdHi:RdLo += s64(Rn * Rm)       || Signed 32×32→64-bit multiply-accumulate                          || —            || 32-bit
+UDIV {Rd,} Rn, Rm               || Rd := u32(Rn / Rm)              || Unsigned 32-bit divide (round toward 0)                          || —            || 32-bit; 2..12 cycles
+SDIV {Rd,} Rn, Rm               || Rd := s32(Rn / Rm)              || Signed 32-bit divide (round toward 0)                            || —            || 32-bit; 2..12 cycles
+
+# --- LOGIC ---
+AND{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn & Rm{shifted}          || Bitwise AND register (optionally shifted)                        || N Z C (S)    || 16/32-bit
+AND{S} {Rd,} Rn, #<const>       || Rd := Rn & const                || Bitwise AND modified immediate                                   || N Z C (S)    || 32-bit
+BIC{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn & ~Rm{shifted}         || Bitwise bit clear (AND NOT) register                             || N Z C (S)    || 16/32-bit
+BIC{S} {Rd,} Rn, #<const>       || Rd := Rn & ~const               || Bitwise bit clear modified immediate                             || N Z C (S)    || 32-bit
+ORR{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn | Rm{shifted}          || Bitwise OR register (optionally shifted)                         || N Z C (S)    || 16/32-bit
+ORR{S} {Rd,} Rn, #<const>       || Rd := Rn | const                || Bitwise OR modified immediate                                    || N Z C (S)    || 32-bit
+ORN{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn | ~Rm{shifted}         || Bitwise OR NOT register                                          || N Z C (S)    || 32-bit; Thumb-2 only
+ORN{S} {Rd,} Rn, #<const>       || Rd := Rn | ~const               || Bitwise OR NOT modified immediate                                || N Z C (S)    || 32-bit; Thumb-2 only
+EOR{S} {Rd,} Rn, Rm {, <shift>} || Rd := Rn ^ Rm{shifted}          || Bitwise XOR register (optionally shifted)                        || N Z C (S)    || 16/32-bit
+EOR{S} {Rd,} Rn, #<const>       || Rd := Rn ^ const                || Bitwise XOR modified immediate                                   || N Z C (S)    || 32-bit
+
+# --- COMPARE ---
+CMP Rn, Rm {, <shift>}          || flags := Rn - Rm{shifted}       || Compare register (optionally shifted)                            || N Z C V      || 16/32-bit
+CMP Rn, #<const>                || flags := Rn - const             || Compare modified immediate                                       || N Z C V      || 16/32-bit
+CMN Rn, Rm {, <shift>}          || flags := Rn + Rm{shifted}       || Compare negative register (optionally shifted)                   || N Z C V      || 16/32-bit
+CMN Rn, #<const>                || flags := Rn + const             || Compare negative modified immediate                              || N Z C V      || 32-bit
+TST Rn, Rm {, <shift>}          || flags := Rn & Rm{shifted}       || Test bits with register (optionally shifted)                     || N Z C        || 16/32-bit
+TST Rn, #<const>                || flags := Rn & const             || Test bits with modified immediate                                || N Z C        || 32-bit
+TEQ Rn, Rm {, <shift>}          || flags := Rn ^ Rm{shifted}       || Test equivalence with register (optionally shifted)              || N Z C        || 32-bit
+TEQ Rn, #<const>                || flags := Rn ^ const             || Test equivalence with modified immediate                         || N Z C        || 32-bit
+
+# --- SHIFT ---
+LSL{S} Rd, Rm, #<n>             || Rd := Rm << n                   || Logical shift left by immediate                                  || N Z C (S)    || 16/32-bit; n = 0..31
+LSL{S} {Rd,} Rn, Rs             || Rd := Rn << Rs[7:0]             || Logical shift left by register                                   || N Z C (S)    || 16/32-bit
+LSR{S} Rd, Rm, #<n>             || Rd := u32(Rm) >> n              || Logical shift right by immediate (zero-fill)                     || N Z C (S)    || 16/32-bit; n = 1..32
+LSR{S} {Rd,} Rn, Rs             || Rd := u32(Rn) >> Rs[7:0]        || Logical shift right by register (zero-fill)                      || N Z C (S)    || 16/32-bit
+ASR{S} Rd, Rm, #<n>             || Rd := s32(Rm) >> n              || Arithmetic shift right by immediate (sign-extend)                || N Z C (S)    || 16/32-bit; n = 1..32
+ASR{S} {Rd,} Rn, Rs             || Rd := s32(Rn) >> Rs[7:0]        || Arithmetic shift right by register (sign-extend)                 || N Z C (S)    || 16/32-bit
+ROR{S} Rd, Rm, #<n>             || Rd := Rm ROR n                  || Rotate right by immediate                                        || N Z C (S)    || 32-bit; n = 1..31
+ROR{S} {Rd,} Rn, Rs             || Rd := Rn ROR Rs[7:0]            || Rotate right by register                                         || N Z C (S)    || 16/32-bit
+RRX{S} Rd, Rm                   || {Rd, C} := {C, Rm}              || Rotate right by 1 bit through carry                              || N Z C (S)    || 32-bit
+
+# --- BITFIELD & BYTE ---
+BFC Rd, #<lsb>, #<width>        || Rd[lsb+w-1:lsb] := 0            || Bit field clear                                                  || —            || 32-bit; lsb+width <= 32
+BFI Rd, Rn, #<lsb>, #<width>    || Rd[lsb+w-1:lsb] := Rn[w-1:0]    || Bit field insert                                                 || —            || 32-bit; lsb+width <= 32
+SBFX Rd, Rn, #<lsb>, #<width>   || Rd := SignExt(Rn[lsb+w-1:lsb])  || Signed bit field extract                                         || —            || 32-bit; lsb+width <= 32
+UBFX Rd, Rn, #<lsb>, #<width>   || Rd := ZeroExt(Rn[lsb+w-1:lsb])  || Unsigned bit field extract                                       || —            || 32-bit; lsb+width <= 32
+CLZ Rd, Rm                      || Rd := LeadingZeroCount(Rm)      || Count leading zeros                                              || —            || 32-bit; result 0..32
+RBIT Rd, Rm                     || Rd[i] := Rm[31 - i]             || Reverse all 32 bits in word                                      || —            || 32-bit
+REV Rd, Rm                      || Rd := Rm.B0:B1:B2:B3            || Byte-reverse 32-bit word (endian swap)                           || —            || 16/32-bit
+REV16 Rd, Rm                    || Rd := Rm.B2:B3:B0:B1            || Byte-reverse each 16-bit halfword independently                  || —            || 16/32-bit
+REVSH Rd, Rm                    || Rd := SignExt(Rm.B0:B1)         || Byte-reverse low halfword and sign-extend to 32 bits             || —            || 16/32-bit
+SXTB Rd, Rm {, ROR #<n>}        || Rd := SignExt((Rm ROR n)[7:0])  || Sign-extend byte to 32-bit word                                  || —            || 16/32-bit; ROR 0/8/16/24
+SXTH Rd, Rm {, ROR #<n>}        || Rd := SignExt((Rm ROR n)[15:0]) || Sign-extend halfword to 32-bit word                              || —            || 16/32-bit; ROR 0/8/16/24
+UXTB Rd, Rm {, ROR #<n>}        || Rd := ZeroExt((Rm ROR n)[7:0])  || Zero-extend byte to 32-bit word                                  || —            || 16/32-bit; ROR 0/8/16/24
+UXTH Rd, Rm {, ROR #<n>}        || Rd := ZeroExt((Rm ROR n)[15:0]) || Zero-extend halfword to 32-bit word                              || —            || 16/32-bit; ROR 0/8/16/24
+
+# --- LOAD ---
+LDR Rt, [Rn {, #±imm}]          || Rt := [Rn ± imm]                || Load word, immediate offset                                      || —            || 16/32-bit; imm -255..+4095
+LDR Rt, [Rn, #±imm]!            || Rn ±= imm; Rt := [Rn]           || Load word, pre-indexed                                           || —            || 32-bit; imm -255..+255; writeback
+LDR Rt, [Rn], #±imm             || Rt := [Rn]; Rn ±= imm           || Load word, post-indexed                                          || —            || 32-bit; imm -255..+255; writeback
+LDR Rt, [Rn, Rm {, LSL #n}]     || Rt := [Rn + (Rm << n)]          || Load word, register offset                                       || —            || 16/32-bit; shift n = 0..3
+LDR Rt, [SP {, #imm}]           || Rt := [SP + imm]                || Load word, SP-relative offset                                    || —            || 16/32-bit; 16-bit imm 0..1020 (step 4)
+LDR Rt, <label>                 || Rt := [Align(PC, 4) ± imm]      || Load word, PC-relative literal                                   || —            || 16/32-bit; ±4095 B (16-bit: +0..1020)
+LDR Rt, =<expr>                 || Rt := <expr>                    || Pseudo-instruction: load 32-bit constant or symbol address       || —            || pseudo-op (MOV/MVN/MOVW or literal LDR)
+LDRB Rt, [Rn {, #±imm}]         || Rt := ZeroExt([Rn ± imm]8)      || Load unsigned byte, immediate offset                             || —            || 16/32-bit; imm -255..+4095
+LDRB Rt, [Rn, #±imm]!           || Rn ±= imm; Rt := ZeroExt([Rn]8) || Load unsigned byte, pre-indexed                                  || —            || 32-bit; imm -255..+255; writeback
+LDRB Rt, [Rn], #±imm            || Rt := ZeroExt([Rn]8); Rn ±= imm || Load unsigned byte, post-indexed                                 || —            || 32-bit; imm -255..+255; writeback
+LDRB Rt, [Rn, Rm {, LSL #n}]    || Rt := ZeroExt([Rn + (Rm << n)]8)|| Load unsigned byte, register offset                              || —            || 16/32-bit; shift n = 0..3
+LDRB Rt, <label>                || Rt := ZeroExt([label]8)         || Load unsigned byte, PC-relative literal                          || —            || 32-bit; ±4095 B
+LDRSB Rt, [Rn {, #±imm}]        || Rt := SignExt([Rn ± imm]8)      || Load signed byte, immediate offset                               || —            || 32-bit; imm -255..+4095
+LDRSB Rt, [Rn, #±imm]!          || Rn ±= imm; Rt := SignExt([Rn]8) || Load signed byte, pre-indexed                                    || —            || 32-bit; imm -255..+255; writeback
+LDRSB Rt, [Rn], #±imm           || Rt := SignExt([Rn]8); Rn ±= imm || Load signed byte, post-indexed                                   || —            || 32-bit; imm -255..+255; writeback
+LDRSB Rt, [Rn, Rm {, LSL #n}]   || Rt := SignExt([Rn + (Rm << n)]8)|| Load signed byte, register offset                                || —            || 16/32-bit; shift n = 0..3
+LDRSB Rt, <label>               || Rt := SignExt([label]8)         || Load signed byte, PC-relative literal                            || —            || 32-bit; ±4095 B
+LDRH Rt, [Rn {, #±imm}]         || Rt := ZeroExt([Rn ± imm]16)     || Load unsigned halfword, immediate offset                         || —            || 16/32-bit; imm -255..+4095
+LDRH Rt, [Rn, #±imm]!           || Rn ±= imm; Rt := ZeroExt([Rn]16)|| Load unsigned halfword, pre-indexed                              || —            || 32-bit; imm -255..+255; writeback
+LDRH Rt, [Rn], #±imm            || Rt := ZeroExt([Rn]16); Rn ±= imm|| Load unsigned halfword, post-indexed                             || —            || 32-bit; imm -255..+255; writeback
+LDRH Rt, [Rn, Rm {, LSL #n}]    || Rt := ZeroExt([Rn + (Rm << n)]16)|| Load unsigned halfword, register offset                         || —            || 16/32-bit; shift n = 0..3
+LDRH Rt, <label>                || Rt := ZeroExt([label]16)        || Load unsigned halfword, PC-relative literal                      || —            || 32-bit; ±4095 B
+LDRSH Rt, [Rn {, #±imm}]        || Rt := SignExt([Rn ± imm]16)     || Load signed halfword, immediate offset                           || —            || 32-bit; imm -255..+4095
+LDRSH Rt, [Rn, #±imm]!          || Rn ±= imm; Rt := SignExt([Rn]16)|| Load signed halfword, pre-indexed                                || —            || 32-bit; imm -255..+255; writeback
+LDRSH Rt, [Rn], #±imm           || Rt := SignExt([Rn]16); Rn ±= imm|| Load signed halfword, post-indexed                               || —            || 32-bit; imm -255..+255; writeback
+LDRSH Rt, [Rn, Rm {, LSL #n}]   || Rt := SignExt([Rn + (Rm << n)]16)|| Load signed halfword, register offset                           || —            || 16/32-bit; shift n = 0..3
+LDRSH Rt, <label>               || Rt := SignExt([label]16)        || Load signed halfword, PC-relative literal                        || —            || 32-bit; ±4095 B
+LDRD Rt, Rt2, [Rn {, #±imm}]    || Rt := [Rn±imm]; Rt2 := [Rn±imm+4]|| Load doubleword (64-bit), immediate offset                      || —            || 32-bit; imm -1020..+1020 (step 4)
+LDRD Rt, Rt2, [Rn, #±imm]!      || Rn ±= imm; Rt := [Rn]; Rt2 := [Rn+4]|| Load doubleword, pre-indexed                                 || —            || 32-bit; imm -1020..+1020 (step 4); writeback
+LDRD Rt, Rt2, [Rn], #±imm       || Rt := [Rn]; Rt2 := [Rn+4]; Rn ±= imm|| Load doubleword, post-indexed                                || —            || 32-bit; imm -1020..+1020 (step 4); writeback
+LDRD Rt, Rt2, <label>           || Rt := [label]; Rt2 := [label+4] || Load doubleword, PC-relative literal                             || —            || 32-bit; ±1020 B (step 4)
+LDRT Rt, [Rn {, #imm8}]         || Rt := [Rn + imm8] (unpriv)      || Unprivileged load word, immediate offset                         || —            || 32-bit; imm 0..255; user MPU perms
+LDRBT Rt, [Rn {, #imm8}]        || Rt := ZeroExt([Rn + imm8]8)     || Unprivileged load unsigned byte, immediate offset                || —            || 32-bit; imm 0..255; user MPU perms
+LDRSBT Rt, [Rn {, #imm8}]       || Rt := SignExt([Rn + imm8]8)     || Unprivileged load signed byte, immediate offset                  || —            || 32-bit; imm 0..255; user MPU perms
+LDRHT Rt, [Rn {, #imm8}]        || Rt := ZeroExt([Rn + imm8]16)    || Unprivileged load unsigned halfword, immediate offset            || —            || 32-bit; imm 0..255; user MPU perms
+LDRSHT Rt, [Rn {, #imm8}]       || Rt := SignExt([Rn + imm8]16)    || Unprivileged load signed halfword, immediate offset              || —            || 32-bit; imm 0..255; user MPU perms
+PLD [Rn {, #±imm}]              || PreloadData(Rn ± imm)           || Preload data hint, immediate offset                              || —            || 32-bit; hint (NOP on M3/M4 without cache)
+PLD [Rn, Rm {, LSL #n}]         || PreloadData(Rn + (Rm << n))     || Preload data hint, register offset                               || —            || 32-bit; shift n = 0..3; hint
+PLD <label>                     || PreloadData(label)              || Preload data hint, PC-relative literal                           || —            || 32-bit; ±4095 B; hint
+PLI [Rn {, #±imm}]              || PreloadInstr(Rn ± imm)          || Preload instruction hint, immediate offset                       || —            || 32-bit; hint (NOP without I-cache)
+PLI [Rn, Rm {, LSL #n}]         || PreloadInstr(Rn + (Rm << n))    || Preload instruction hint, register offset                        || —            || 32-bit; shift n = 0..3; hint
+PLI <label>                     || PreloadInstr(label)             || Preload instruction hint, PC-relative literal                    || —            || 32-bit; ±4095 B; hint
+
+# --- STORE ---
+STR Rt, [Rn {, #±imm}]          || [Rn ± imm] := Rt                || Store word, immediate offset                                     || —            || 16/32-bit; imm -255..+4095
+STR Rt, [Rn, #±imm]!            || Rn ±= imm; [Rn] := Rt           || Store word, pre-indexed                                          || —            || 32-bit; imm -255..+255; writeback
+STR Rt, [Rn], #±imm             || [Rn] := Rt; Rn ±= imm           || Store word, post-indexed                                         || —            || 32-bit; imm -255..+255; writeback
+STR Rt, [Rn, Rm {, LSL #n}]     || [Rn + (Rm << n)] := Rt          || Store word, register offset                                      || —            || 16/32-bit; shift n = 0..3
+STR Rt, [SP {, #imm}]           || [SP + imm] := Rt                || Store word, SP-relative offset                                   || —            || 16/32-bit; 16-bit imm 0..1020 (step 4)
+STRB Rt, [Rn {, #±imm}]         || [Rn ± imm]8 := Rt[7:0]          || Store byte, immediate offset                                     || —            || 16/32-bit; imm -255..+4095
+STRB Rt, [Rn, #±imm]!           || Rn ±= imm; [Rn]8 := Rt[7:0]     || Store byte, pre-indexed                                          || —            || 32-bit; imm -255..+255; writeback
+STRB Rt, [Rn], #±imm            || [Rn]8 := Rt[7:0]; Rn ±= imm     || Store byte, post-indexed                                         || —            || 32-bit; imm -255..+255; writeback
+STRB Rt, [Rn, Rm {, LSL #n}]    || [Rn + (Rm << n)]8 := Rt[7:0]    || Store byte, register offset                                      || —            || 16/32-bit; shift n = 0..3
+STRH Rt, [Rn {, #±imm}]         || [Rn ± imm]16 := Rt[15:0]        || Store halfword, immediate offset                                 || —            || 16/32-bit; imm -255..+4095
+STRH Rt, [Rn, #±imm]!           || Rn ±= imm; [Rn]16 := Rt[15:0]   || Store halfword, pre-indexed                                      || —            || 32-bit; imm -255..+255; writeback
+STRH Rt, [Rn], #±imm            || [Rn]16 := Rt[15:0]; Rn ±= imm   || Store halfword, post-indexed                                     || —            || 32-bit; imm -255..+255; writeback
+STRH Rt, [Rn, Rm {, LSL #n}]    || [Rn + (Rm << n)]16 := Rt[15:0]  || Store halfword, register offset                                  || —            || 16/32-bit; shift n = 0..3
+STRD Rt, Rt2, [Rn {, #±imm}]    || [Rn±imm] := Rt; [Rn±imm+4] := Rt2|| Store doubleword (64-bit), immediate offset                     || —            || 32-bit; imm -1020..+1020 (step 4)
+STRD Rt, Rt2, [Rn, #±imm]!      || Rn ±= imm; [Rn] := Rt; [Rn+4] := Rt2|| Store doubleword, pre-indexed                               || —            || 32-bit; imm -1020..+1020 (step 4); writeback
+STRD Rt, Rt2, [Rn], #±imm       || [Rn] := Rt; [Rn+4] := Rt2; Rn ±= imm|| Store doubleword, post-indexed                              || —            || 32-bit; imm -1020..+1020 (step 4); writeback
+STRT Rt, [Rn {, #imm8}]         || [Rn + imm8] := Rt (unpriv)      || Unprivileged store word, immediate offset                        || —            || 32-bit; imm 0..255; user MPU perms
+STRBT Rt, [Rn {, #imm8}]        || [Rn + imm8]8 := Rt[7:0] (unpriv)|| Unprivileged store byte, immediate offset                        || —            || 32-bit; imm 0..255; user MPU perms
+STRHT Rt, [Rn {, #imm8}]        || [Rn + imm8]16 := Rt[15:0] (unpriv)|| Unprivileged store halfword, immediate offset                  || —            || 32-bit; imm 0..255; user MPU perms
+
+# --- STACK & MULTIPLE ---
+PUSH <reglist>                  || SP -= 4*N; [SP..] := reglist    || Push registers onto full-descending stack (SP)                   || —            || 16/32-bit; alias for STMDB SP!, <reglist>
+POP <reglist>                   || reglist := [SP..]; SP += 4*N    || Pop registers from full-descending stack (SP)                    || —            || 16/32-bit; alias for LDMIA SP!, <reglist>
+LDMIA Rn{!}, <reglist>          || reglist := [Rn..]; if (!) Rn += 4*N || Load multiple, increment after (aliases: LDM, LDMFD)         || —            || 16/32-bit; lowest reg at [Rn]
+LDMDB Rn{!}, <reglist>          || reglist := [Rn-4*N..]; if (!) Rn -= 4*N || Load multiple, decrement before (alias: LDMEA)           || —            || 32-bit; lowest reg at [Rn - 4*N]
+STMIA Rn{!}, <reglist>          || [Rn..] := reglist; if (!) Rn += 4*N || Store multiple, increment after (aliases: STM, STMEA)        || —            || 16/32-bit; lowest reg to [Rn]
+STMDB Rn{!}, <reglist>          || [Rn-4*N..] := reglist; if (!) Rn -= 4*N || Store multiple, decrement before (alias: STMFD)          || —            || 32-bit; lowest reg to [Rn - 4*N]
+
+# --- EXCLUSIVE ---
+LDREX Rt, [Rn {, #imm}]         || Rt := [Rn + imm]; monitor := excl || Load word exclusive and set local monitor                      || —            || 32-bit; imm 0..1020 (step 4)
+LDREXB Rt, [Rn]                 || Rt := ZeroExt([Rn]8); monitor := excl || Load byte exclusive and set local monitor                  || —            || 32-bit; register indirect only (no offset)
+LDREXH Rt, [Rn]                 || Rt := ZeroExt([Rn]16); monitor := excl || Load halfword exclusive and set local monitor             || —            || 32-bit; register indirect only (no offset)
+STREX Rd, Rt, [Rn {, #imm}]     || if excl: [Rn+imm]:=Rt, Rd:=0 else Rd:=1 || Store word exclusive (returns 0 on success, 1 on fail)     || —            || 32-bit; imm 0..1020 (step 4)
+STREXB Rd, Rt, [Rn]             || if excl: [Rn]8:=Rt[7:0], Rd:=0 else Rd:=1 || Store byte exclusive (returns 0 on success, 1 on fail) || —            || 32-bit; register indirect only (no offset)
+STREXH Rd, Rt, [Rn]             || if excl: [Rn]16:=Rt[15:0], Rd:=0 else Rd:=1 || Store halfword exclusive (returns 0 on success, 1 on fail) || —      || 32-bit; register indirect only (no offset)
+CLREX                           || monitor := open                 || Clear local exclusive access monitor                             || —            || 32-bit
+
+# --- BRANCH ---
+B <label>                       || PC := label                     || Unconditional PC-relative branch                                 || —            || 16-bit (±2 KB) / 32-bit (±16 MB)
+B<c> <label>                    || if <c> then PC := label         || Conditional PC-relative branch                                   || —            || 16-bit (-252..+258 B) / 32-bit (±1 MB)
+BL <label>                      || LR := next | 1; PC := label     || Branch with link (direct subroutine call)                        || —            || 32-bit; ±16 MB
+BX Rm                           || PC := Rm & ~1 (or EXC_RETURN)   || Indirect branch via register                                     || —            || 16-bit; Rm[0] must be 1 on Cortex-M
+BLX Rm                          || LR := next | 1; PC := Rm & ~1   || Indirect branch with link via register                           || —            || 16-bit; Rm[0] must be 1 on Cortex-M
+CBZ Rn, <label>                 || if Rn == 0 then PC := label     || Compare and branch forward if zero                               || —            || 16-bit; Lo reg; forward +4..+130 B; not in IT
+CBNZ Rn, <label>                || if Rn != 0 then PC := label     || Compare and branch forward if non-zero                           || —            || 16-bit; Lo reg; forward +4..+130 B; not in IT
+TBB [Rn, Rm]                    || PC += 2 * ZeroExt([Rn + Rm]8)   || Table branch byte (switch jump table)                            || —            || 32-bit; forward +4..+514 B; switch table
+TBH [Rn, Rm, LSL #1]            || PC += 2 * ZeroExt([Rn + 2*Rm]16)|| Table branch halfword (switch jump table)                        || —            || 32-bit; forward +4..+131074 B; switch table
+IT{x{y{z}}} <cond>              || EPSR.IT := mask(<cond>, x, y, z)|| If-Then block: predicate next 1..4 instructions                  || —            || 16-bit; T = cond, E = !cond; not nested
+
+# --- DSP (Cortex-M3/M4 & M4 DSP) ---
+QADD {Rd,} Rm, Rn               || Rd := SAT32(Rm + Rn)            || Saturating signed 32-bit add                                     || Q            || 32-bit; M4 DSP
+QSUB {Rd,} Rm, Rn               || Rd := SAT32(Rm - Rn)            || Saturating signed 32-bit subtract                                || Q            || 32-bit; M4 DSP
+QDADD {Rd,} Rm, Rn              || Rd := SAT32(Rm + SAT32(2 * Rn)) || Saturating signed add with doubled second operand                || Q            || 32-bit; M4 DSP
+QDSUB {Rd,} Rm, Rn              || Rd := SAT32(Rm - SAT32(2 * Rn)) || Saturating signed subtract with doubled second operand           || Q            || 32-bit; M4 DSP
+SSAT Rd, #<sat>, Rn {, LSL #n}  || Rd := SignedSat(Rn << n, sat)   || Signed saturate to <sat> bits (optional left shift)              || Q            || 32-bit; sat 1..32, LSL 0..31; M3/M4
+SSAT Rd, #<sat>, Rn, ASR #<n>   || Rd := SignedSat(s32(Rn) >> n, sat) || Signed saturate to <sat> bits after arithmetic right shift    || Q            || 32-bit; sat 1..32, ASR 1..31; M3/M4
+SSAT16 Rd, #<sat>, Rn           || Rd.Hi/Lo := SignedSat(Rn.Hi/Lo, sat) || Signed saturate two packed 16-bit halfwords                 || Q            || 32-bit; sat 1..16; M4 DSP
+USAT Rd, #<sat>, Rn {, LSL #n}  || Rd := UnsignedSat(Rn << n, sat) || Unsigned saturate to <sat> bits (optional left shift)            || Q            || 32-bit; sat 0..31, LSL 0..31; M3/M4
+USAT Rd, #<sat>, Rn, ASR #<n>   || Rd := UnsignedSat(s32(Rn) >> n, sat) || Unsigned saturate to <sat> bits after arithmetic right shift || Q           || 32-bit; sat 0..31, ASR 1..31; M3/M4
+USAT16 Rd, #<sat>, Rn           || Rd.Hi/Lo := UnsignedSat(Rn.Hi/Lo, sat) || Unsigned saturate two packed signed 16-bit halfwords        || Q            || 32-bit; sat 0..15; M4 DSP
+PKHBT {Rd,} Rn, Rm {, LSL #n}   || Rd := (Rm << n)[31:16] : Rn[15:0] || Pack halfword bottom + top                                     || —            || 32-bit; LSL 0..31; M4 DSP
+PKHTB {Rd,} Rn, Rm {, ASR #n}   || Rd := Rn[31:16] : (s32(Rm) >> n)[15:0] || Pack halfword top + bottom                                || —            || 32-bit; ASR 1..32; M4 DSP
+SXTB16 Rd, Rm {, ROR #n}        || Rd.H1:H0 := SignExt((Rm ROR n).B2, B0) || Sign-extend two bytes into two 16-bit halfwords           || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+UXTB16 Rd, Rm {, ROR #n}        || Rd.H1:H0 := ZeroExt((Rm ROR n).B2, B0) || Zero-extend two bytes into two 16-bit halfwords           || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+SXTAB {Rd,} Rn, Rm {, ROR #n}   || Rd := Rn + SignExt((Rm ROR n)[7:0])  || Sign-extend byte and add to Rn                              || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+SXTAH {Rd,} Rn, Rm {, ROR #n}   || Rd := Rn + SignExt((Rm ROR n)[15:0]) || Sign-extend halfword and add to Rn                          || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+UXTAB {Rd,} Rn, Rm {, ROR #n}   || Rd := Rn + ZeroExt((Rm ROR n)[7:0])  || Zero-extend byte and add to Rn                              || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+UXTAH {Rd,} Rn, Rm {, ROR #n}   || Rd := Rn + ZeroExt((Rm ROR n)[15:0]) || Zero-extend halfword and add to Rn                          || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+SXTAB16 {Rd,} Rn, Rm {, ROR #n} || Rd.Hn := Rn.Hn + SignExt((Rm ROR n).B2n) || Sign-extend two bytes and parallel-add to Rn            || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+UXTAB16 {Rd,} Rn, Rm {, ROR #n} || Rd.Hn := Rn.Hn + ZeroExt((Rm ROR n).B2n) || Zero-extend two bytes and parallel-add to Rn            || —            || 32-bit; ROR 0/8/16/24; M4 DSP
+<p>ADD16 {Rd,} Rn, Rm           || Rd.Hn := p(Rn.Hn + Rm.Hn) (n=0,1)    || Parallel dual 16-bit add (<p> = S, Q, SH, U, UQ, UH)        || GE (S/U)     || 32-bit; M4 DSP
+<p>SUB16 {Rd,} Rn, Rm           || Rd.Hn := p(Rn.Hn - Rm.Hn) (n=0,1)    || Parallel dual 16-bit subtract (<p> = S, Q, SH, U, UQ, UH)   || GE (S/U)     || 32-bit; M4 DSP
+<p>ADD8 {Rd,} Rn, Rm            || Rd.Bn := p(Rn.Bn + Rm.Bn) (n=0..3)   || Parallel quad 8-bit add (<p> = S, Q, SH, U, UQ, UH)         || GE (S/U)     || 32-bit; M4 DSP
+<p>SUB8 {Rd,} Rn, Rm            || Rd.Bn := p(Rn.Bn - Rm.Bn) (n=0..3)   || Parallel quad 8-bit subtract (<p> = S, Q, SH, U, UQ, UH)    || GE (S/U)     || 32-bit; M4 DSP
+<p>ASX {Rd,} Rn, Rm             || Rd.H1:H0 := p(Rn.H1 + Rm.H0) : p(Rn.H0 - Rm.H1) || Parallel halfword exchange with add and subtract || GE (S/U)     || 32-bit; M4 DSP
+<p>SAX {Rd,} Rn, Rm             || Rd.H1:H0 := p(Rn.H1 - Rm.H0) : p(Rn.H0 + Rm.H1) || Parallel halfword exchange with subtract and add || GE (S/U)     || 32-bit; M4 DSP
+SEL {Rd,} Rn, Rm                || Rd.Bn := GE[n] ? Rn.Bn : Rm.Bn       || Select bytes from Rn or Rm based on APSR.GE[3:0]            || —            || reads GE; 32-bit; M4 DSP
+USAD8 {Rd,} Rn, Rm              || Rd := sum_{n=0..3} |Rn.Bn - Rm.Bn|   || Unsigned sum of 4 byte absolute differences                 || —            || 32-bit; M4 DSP
+USADA8 Rd, Rn, Rm, Ra           || Rd := Ra + sum_{n=0..3} |Rn.Bn - Rm.Bn| || Unsigned sum of 4 byte absolute differences and accumulate || —          || 32-bit; M4 DSP
+UMAAL RdLo, RdHi, Rn, Rm        || RdHi:RdLo := Rn*Rm + RdHi + RdLo     || Unsigned multiply accumulate accumulate long                || —            || 32-bit; M4 DSP
+SMUL{B|T}{B|T} {Rd,} Rn, Rm     || Rd := s16(Rn[x]) * s16(Rm[y])        || Signed 16×16→32-bit halfword multiply (B=low, T=high)       || —            || 32-bit; M4 DSP
+SMULW{B|T} {Rd,} Rn, Rm         || Rd := (Rn * s16(Rm[y]))[47:16]       || Signed 32×16→32-bit multiply (top 32 of 48-bit product)     || —            || 32-bit; M4 DSP
+SMLA{B|T}{B|T} Rd, Rn, Rm, Ra   || Rd := Ra + s16(Rn[x]) * s16(Rm[y])   || Signed 16×16 multiply-accumulate                            || Q            || 32-bit; M4 DSP
+SMLAW{B|T} Rd, Rn, Rm, Ra       || Rd := Ra + (Rn * s16(Rm[y]))[47:16]  || Signed 32×16 multiply-accumulate                            || Q            || 32-bit; M4 DSP
+SMLAL{B|T}{B|T} RdLo, RdHi, Rn, Rm || RdHi:RdLo += s16(Rn[x]) * s16(Rm[y]) || Signed 16×16→64-bit multiply-accumulate                  || —            || 32-bit; M4 DSP
+SMUAD{X} {Rd,} Rn, Rm           || Rd := Rn.H0*RmX.H0 + Rn.H1*RmX.H1    || Dual signed 16×16 multiply and add products                 || Q            || 32-bit; M4 DSP
+SMUSD{X} {Rd,} Rn, Rm           || Rd := Rn.H0*RmX.H0 - Rn.H1*RmX.H1    || Dual signed 16×16 multiply and subtract products            || —            || 32-bit; M4 DSP
+SMLAD{X} Rd, Rn, Rm, Ra         || Rd := Ra + Rn.H0*RmX.H0 + Rn.H1*RmX.H1 || Dual signed 16×16 multiply, add products and accumulate   || Q            || 32-bit; M4 DSP
+SMLSD{X} Rd, Rn, Rm, Ra         || Rd := Ra + Rn.H0*RmX.H0 - Rn.H1*RmX.H1 || Dual signed 16×16 multiply, subtract products and accumulate || Q         || 32-bit; M4 DSP
+SMLALD{X} RdLo, RdHi, Rn, Rm    || RdHi:RdLo += Rn.H0*RmX.H0 + Rn.H1*RmX.H1 || Dual signed 16×16 multiply, add and 64-bit accumulate   || —            || 32-bit; M4 DSP
+SMLSLD{X} RdLo, RdHi, Rn, Rm    || RdHi:RdLo += Rn.H0*RmX.H0 - Rn.H1*RmX.H1 || Dual signed 16×16 multiply, subtract and 64-bit accumulate || —         || 32-bit; M4 DSP
+SMMUL{R} {Rd,} Rn, Rm           || Rd := (Rn * Rm [+ 0x80000000])[63:32] || Signed 32×32 top-word multiply (R = round)                 || —            || 32-bit; M4 DSP
+SMMLA{R} Rd, Rn, Rm, Ra         || Rd := Ra + (Rn * Rm [+ 0x80000000])[63:32] || Signed top-word multiply-accumulate (R = round)       || —            || 32-bit; M4 DSP
+SMMLS{R} Rd, Rn, Rm, Ra         || Rd := Ra - (Rn * Rm [+ 0x80000000])[63:32] || Signed top-word multiply-subtract (R = round)         || —            || 32-bit; M4 DSP
+
+# --- FPU (Cortex-M4F) ---
+VADD.F32 {Sd,} Sn, Sm           || Sd := Sn + Sm                        || Single-precision float add                                  || FPSCR (exc)  || 32-bit; M4F
+VSUB.F32 {Sd,} Sn, Sm           || Sd := Sn - Sm                        || Single-precision float subtract                             || FPSCR (exc)  || 32-bit; M4F
+VMUL.F32 {Sd,} Sn, Sm           || Sd := Sn * Sm                        || Single-precision float multiply                             || FPSCR (exc)  || 32-bit; M4F
+VNMUL.F32 {Sd,} Sn, Sm          || Sd := -(Sn * Sm)                     || Single-precision float negated multiply                     || FPSCR (exc)  || 32-bit; M4F
+VDIV.F32 {Sd,} Sn, Sm           || Sd := Sn / Sm                        || Single-precision float divide                               || FPSCR (exc)  || 32-bit; M4F; ~14 cycles
+VMLA.F32 Sd, Sn, Sm             || Sd := Sd + round(Sn * Sm)            || Float multiply-accumulate (2 roundings)                     || FPSCR (exc)  || 32-bit; M4F
+VMLS.F32 Sd, Sn, Sm             || Sd := Sd - round(Sn * Sm)            || Float multiply-subtract (2 roundings)                       || FPSCR (exc)  || 32-bit; M4F
+VFMA.F32 Sd, Sn, Sm             || Sd := round(Sd + Sn * Sm)            || Fused float multiply-accumulate (single rounding)           || FPSCR (exc)  || 32-bit; M4F
+VFMS.F32 Sd, Sn, Sm             || Sd := round(Sd - Sn * Sm)            || Fused float multiply-subtract (single rounding)             || FPSCR (exc)  || 32-bit; M4F
+VABS.F32 Sd, Sm                 || Sd := |Sm|                           || Float absolute value                                        || —            || 32-bit; M4F
+VNEG.F32 Sd, Sm                 || Sd := -Sm                            || Float negate                                                || —            || 32-bit; M4F
+VSQRT.F32 Sd, Sm                || Sd := sqrt(Sm)                       || Single-precision float square root                          || FPSCR (exc)  || 32-bit; M4F; ~14 cycles
+VCMP{E}.F32 Sd, Sm              || FPSCR.NZCV := cmp(Sd, Sm)            || Compare two floats (E raises exception on quiet NaN)        || FPSCR: N Z C V || 32-bit; M4F
+VCMP{E}.F32 Sd, #0.0            || FPSCR.NZCV := cmp(Sd, +0.0)          || Compare float against +0.0                                  || FPSCR: N Z C V || 32-bit; M4F
+VCVT{R}.<Td>.<Ts> Sd, Sm        || Sd := convert_<Ts>_to_<Td>(Sm)       || Convert between float (F32) and 32-bit int (S32/U32) or fixed-point || FPSCR (exc) || 32-bit; M4F
+VMOV.F32 Sd, Sm                 || Sd := Sm                             || Copy single-precision FP register                           || —            || 32-bit; M4F
+VMOV.F32 Sd, #<imm>             || Sd := expand_fp8(imm)                || Load encoded FP immediate constant                          || —            || 32-bit; M4F; 8-bit FP imm
+VMOV Sn, Rt                     || Sn := Rt                             || Transfer 32-bit raw bits from core to FP register           || —            || 32-bit; M4F
+VMOV Rt, Sn                     || Rt := Sn                             || Transfer 32-bit raw bits from FP to core register           || —            || 32-bit; M4F
+VMOV Sm, Sm1, Rt, Rt2           || Sm:Sm1 := Rt:Rt2                     || Transfer two 32-bit values from core to consecutive FP regs || —            || 32-bit; M4F
+VMOV Rt, Rt2, Sm, Sm1           || Rt:Rt2 := Sm:Sm1                     || Transfer two 32-bit values from consecutive FP to core regs || —            || 32-bit; M4F
+VLDR Sd, [Rn {, #±imm}]         || Sd := [Rn ± imm]                     || Load float from memory, immediate offset                    || —            || 32-bit; imm -1020..+1020 (step 4); M4F
+VLDR Sd, <label>                || Sd := [Align(PC, 4) ± imm]           || Load float from PC-relative literal pool                    || —            || 32-bit; ±1020 B (step 4); M4F
+VSTR Sd, [Rn {, #±imm}]         || [Rn ± imm] := Sd                     || Store float to memory, immediate offset                     || —            || 32-bit; imm -1020..+1020 (step 4); M4F
+VPUSH <sreglist>                || SP -= 4*N; [SP] := sregs             || Push contiguous list of FP registers on stack (SP)          || —            || 32-bit; M4F; alias for VSTMDB SP!
+VPOP <sreglist>                 || sregs := [SP]; SP += 4*N             || Pop contiguous list of FP registers from stack (SP)         || —            || 32-bit; M4F; alias for VLDMIA SP!
+VMRS Rt, FPSCR                  || Rt := FPSCR                          || Read FPSCR into core register                               || —            || 32-bit; M4F
+VMRS APSR_nzcv, FPSCR           || APSR.NZCV := FPSCR.NZCV              || Copy FP comparison flags from FPSCR to APSR                 || N Z C V      || 32-bit; M4F
+VMSR FPSCR, Rt                  || FPSCR := Rt                          || Write core register to FPSCR                                || FPSCR        || 32-bit; M4F
+
+# --- SYSTEM ---
+MRS Rd, <spec_reg>              || Rd := <spec_reg>                     || Move Cortex-M special register to general register          || —            || 32-bit; privileged for some regs
+MSR <spec_reg>, Rn              || <spec_reg> := Rn                     || Move general register to Cortex-M special register          || depends      || 32-bit; privileged for system regs
+CPSID i                         || PRIMASK[0] := 1                      || Disable configurable-priority interrupts                    || —            || 16-bit; privileged; not in IT
+CPSID f                         || FAULTMASK[0] := 1                    || Disable all exceptions except NMI                           || —            || 16-bit; privileged; M3/M4; not in IT
+CPSIE i                         || PRIMASK[0] := 0                      || Enable configurable-priority interrupts                     || —            || 16-bit; privileged; not in IT
+CPSIE f                         || FAULTMASK[0] := 0                    || Enable all exceptions except NMI                            || —            || 16-bit; privileged; M3/M4; not in IT
+SVC #<imm8>                     || CallSupervisor(imm8)                 || Trigger SVCall exception (vector #11)                       || —            || 16-bit; imm 0..255
+BKPT #<imm8>                    || BreakPoint(imm8)                     || Software breakpoint (halt debugger or DebugMonitor)         || —            || 16-bit; imm 0..255; unconditional
+DMB [SY]                        || DataMemoryBarrier(SY)                || Enforce ordering of memory accesses                         || —            || 32-bit; SY optional (default)
+DSB [SY]                        || DataSyncBarrier(SY)                  || Wait for all prior memory accesses to complete              || —            || 32-bit; SY optional (default)
+ISB [SY]                        || InstrSyncBarrier(SY)                 || Flush processor pipeline and refetch instructions           || —            || 32-bit; SY optional (default)
+NOP                             || —                                    || No operation (timing / alignment padding)                   || —            || 16/32-bit; hint
+WFI                             || WaitForInterrupt()                   || Enter low-power sleep until enabled interrupt or debug request || —         || 16/32-bit; hint
+WFE                             || WaitForEvent()                       || Sleep if event register is 0, else clear it and continue    || —            || 16/32-bit; hint
+SEV                             || EventReg := 1; pulse TXEV            || Send event to wake cores waiting in WFE                     || —            || 16/32-bit; hint
+YIELD                           || HintYield()                          || Yield hint (NOP on single-thread Cortex-M3/M4)              || —            || 16/32-bit; hint
+DBG #<imm4>                     || DebugHint(imm4)                      || Pass 4-bit hint value to debug/trace subsystem              || —            || 32-bit; imm 0..15; hint
+UDF #<imm>                      || UndefinedException()                 || Permanently undefined instruction (always raises UsageFault)|| —            || 16-bit (imm8) / 32-bit (imm16)
+
+[aliases]
+# alias || target
+ldm   || ldmia
+ldmfd || ldmia
+ldmea || ldmdb
+stm   || stmia
+stmea || stmia
+stmfd || stmdb
+
+[dsp-prefixes]
+# prefix || description
+s  || Signed arithmetic modulo 2^8 or 2^16; updates APSR.GE[3:0].
+q  || Signed saturating arithmetic (clamps to min/max; does NOT set Q flag).
+sh || Signed halving arithmetic (exact result >> 1; cannot overflow).
+u  || Unsigned arithmetic modulo 2^8 or 2^16; updates APSR.GE[3:0].
+uq || Unsigned saturating arithmetic (clamps to 0..max).
+uh || Unsigned halving arithmetic (exact result >> 1; cannot overflow).
+
+[conditions]
+# code || meaning
+eq || Equal: Z == 1
+ne || Not equal: Z == 0
+cs || Carry set / Unsigned higher or same (>=): C == 1
+hs || Unsigned higher or same (>=) / Carry set: C == 1
+cc || Carry clear / Unsigned lower (<): C == 0
+lo || Unsigned lower (<) / Carry clear: C == 0
+mi || Minus / Negative: N == 1
+pl || Plus / Positive or zero: N == 0
+vs || Signed overflow (or FP unordered / NaN): V == 1
+vc || No signed overflow (or FP ordered): V == 0
+hi || Unsigned higher (>): C == 1 and Z == 0
+ls || Unsigned lower or same (<=): C == 0 or Z == 1
+ge || Signed greater than or equal (>=): N == V
+lt || Signed less than (<): N != V
+gt || Signed greater than (>): Z == 0 and N == V
+le || Signed less than or equal (<=): Z == 1 or N != V
+
+[registers]
+# name || description
+r0  || Argument / return / scratch register R0 (caller-saved; Lo reg).
+r1  || Argument / return / scratch register R1 (caller-saved; Lo reg).
+r2  || Argument / scratch register R2 (caller-saved; Lo reg).
+r3  || Argument / scratch register R3 (caller-saved; Lo reg).
+r4  || Local variable register R4 (callee-saved; Lo reg).
+r5  || Local variable register R5 (callee-saved; Lo reg).
+r6  || Local variable register R6 (callee-saved; Lo reg).
+r7  || Local variable register R7 (callee-saved; Lo reg).
+r8  || Local variable register R8 (callee-saved; Hi reg).
+r9  || Local variable register R9 (callee-saved; Hi reg).
+r10 || Local variable register R10 (callee-saved; Hi reg).
+r11 || Local variable register R11 (callee-saved; Hi reg).
+r12 || Intra-procedure-call scratch register R12 / IP (caller-saved; clobbered by linker veneers).
+r13 || Stack Pointer (SP) — aliases MSP or PSP depending on CONTROL.SPSEL and mode.
+r14 || Link Register (LR) — return address (bit 0 = 1 for Thumb) or EXC_RETURN.
+r15 || Program Counter (PC) — reads as current instruction address + 4 in Thumb/Thumb-2.
+sp  || Stack Pointer (R13) — aliases MSP (Main SP) or PSP (Process SP).
+lr  || Link Register (R14) — return address (bit 0 = 1 for Thumb) or EXC_RETURN.
+pc  || Program Counter (R15) — reads as current instruction address + 4 in Thumb/Thumb-2.
+ip  || Intra-procedure-call scratch register (R12; caller-saved).
+fp  || Frame pointer alias (R7 in Thumb / R11 in ARM).
+sl  || Stack limit register alias (R10).
+sb  || Static base register alias (R9).
+
+[special-registers]
+# name || description
+apsr        || Application Program Status Register: N[31], Z[30], C[29], V[28], Q[27], GE[19:16] (M4 DSP).
+ipsr        || Interrupt Program Status Register: active exception number in bits [8:0] (0 = Thread mode, read-only).
+epsr        || Execution Program Status Register: IT state bits [26:25, 15:10] and Thumb state bit T[24] (always 1 on Cortex-M).
+xpsr        || Combined Program Status Register alias of APSR + IPSR + EPSR.
+psr         || Combined Program Status Register alias of APSR + IPSR + EPSR.
+iepsr       || Combined IPSR + EPSR alias.
+iapsr       || Combined IPSR + APSR alias.
+eapsr       || Combined EPSR + APSR alias.
+msp         || Main Stack Pointer (used in Handler mode and after reset).
+psp         || Process Stack Pointer (optional in Thread mode).
+primask     || Bit 0 = 1 masks all configurable-priority exceptions/IRQs (NMI and HardFault remain active).
+basepri     || Masks exceptions with priority number >= BASEPRI (0 = no masking; M3/M4 only).
+basepri_max || Write alias for BASEPRI that only raises priority (ignores numerically larger values).
+faultmask   || Bit 0 = 1 masks all exceptions including HardFault except NMI; auto-cleared on exception exit (M3/M4 only).
+control     || Bit 0 (nPRIV): 0=privileged, 1=unprivileged Thread; Bit 1 (SPSEL): 0=MSP, 1=PSP; Bit 2 (FPCA): FPU active (M4F).
+fpscr       || Floating-Point Status and Control Register (M4F).
+
+[forth-registers]
+# alias || native
+FW    || r9
+FIP   || r10
+TOS   || r7
+DSP   || r8
+RSP   || sp
+UP    || r11
+DBG   || r6
+DEBUG || r6
+
+[operands]
+# token || description
+Rd         || Destination general-purpose register (optional when shown as {Rd,}).
+Rn         || First source or base address register.
+Rn{!}      || Base address register with optional write-back (!).
+Rm         || Second source or index register.
+Rs         || Shift-count register.
+Ra         || Accumulator register.
+Rt         || Transfer register (destination for loads, source for stores).
+Rt2        || Second transfer register for 64-bit doubleword loads/stores.
+RdLo       || Low 32-bit destination register.
+RdHi       || High 32-bit destination register.
+SP         || Stack pointer register (R13).
+Sd         || Destination single-precision FP register (S0..S31).
+Sn         || First source single-precision FP register (S0..S31).
+Sm         || Second source single-precision FP register (S0..S31).
+Sm1        || Consecutive single-precision FP register (Sm+1).
+#<const>   || Thumb-2 modified 12-bit immediate constant.
+#<imm16>   || 16-bit unsigned immediate (0..65535).
+#<imm12>   || 12-bit unsigned immediate (0..4095).
+#<imm8>    || 8-bit immediate value (0..255).
+#<imm4>    || 4-bit immediate value (0..15).
+#<imm>     || Immediate constant or offset.
+#±imm      || Signed immediate offset added to or subtracted from Rn after transfer.
+#<n>       || Shift or rotate bit count.
+#<sat>     || Saturation bit position.
+#<lsb>     || Least significant bit position (0..31).
+#<width>   || Bit-field width (1..32-lsb).
+<shift>    || Constant shift: LSL #0..31, LSR #1..32, ASR #1..32, ROR #1..31, or RRX.
+LSL #n     || Optional left shift by immediate bit count.
+ASR #<n>   || Arithmetic right shift by immediate bit count.
+ASR #n     || Optional arithmetic right shift by immediate bit count.
+ROR #<n>   || Optional rotate right by 0, 8, 16, or 24 bits.
+ROR #n     || Optional rotate right by 0, 8, 16, or 24 bits.
+<label>    || PC-relative target label.
+=<expr>    || 32-bit constant or symbol address loaded via MOV/MVN/MOVW or literal pool.
+<reglist>  || Comma-separated list/ranges of registers in braces, e.g. {r0, r4-r7, lr}.
+<sreglist> || Contiguous list of single-precision FP registers in braces, e.g. {s0-s3}.
+<spec_reg> || Cortex-M special register (APSR, IPSR, EPSR, xPSR, MSP, PSP, PRIMASK, BASEPRI, FAULTMASK, CONTROL).
+<cond>     || Condition code for the first instruction in the IT block (EQ, NE, CS/HS, CC/LO, MI, PL, VS, VC, HI, LS, GE, LT, GT, LE).
+[SY]       || Optional barrier domain (defaults to SY).
+FPSCR      || Floating-Point Status and Control Register.
+APSR_nzcv  || Top four condition-flag bits (N, Z, C, V) of APSR.
+i          || PRIMASK interrupt mask flag (configurable-priority exceptions/IRQs).
+f          || FAULTMASK flag (all exceptions except NMI).
+
+[directives]
+# directive || syntax || description
+.end        || .end                             || Mark the end of the assembly source file.
+.cpu        || .cpu name                        || Select the target processor for assembly.
+.hword      || .hword expression[, expression...] || Emit 16-bit values.
+.ltorg      || .ltorg                           || Emit the pending literal pool at the current location.
+.thumb      || .thumb                           || Assemble subsequent instructions in Thumb mode.
+.thumb_func || .thumb_func [symbol]             || Mark a symbol as a Thumb function entry point.

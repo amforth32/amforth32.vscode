@@ -1,0 +1,288 @@
+# RISC-V RV32IM instruction, register, CSR, and directive reference
+# Authoritative source: doc/rv32im-refcard.html
+# RV32I + RV32M + Zicsr + Zifencei + Machine-Mode & Standard Pseudoinstructions (GAS)
+# Format: [section] headers, '#' comment lines, fields separated by ' || '
+
+[meta]
+summary || RV32I + RV32M + Zicsr + Zifencei + Machine-Mode & Standard Pseudoinstructions (GAS).
+
+[instructions]
+# syntax || expression || description || format || notes
+
+# --- UPPER ---
+LUI rd, imm20        || rd := imm20 << 12                || Load upper 20-bit immediate (low 12 bits zeroed)            || U      || RV32I; imm20: 0..0xFFFFF
+AUIPC rd, imm20      || rd := PC + (imm20 << 12)         || Add upper 20-bit immediate to PC                            || U      || RV32I; PC = this instruction's addr
+LI rd, imm32         || rd := imm32                      || Load arbitrary 32-bit immediate constant                    || Pseudo || Expands to ADDI / LUI / LUI+ADDI
+LA rd, symbol        || rd := &symbol                    || Load symbol address (PC-relative or GOT in PIC)             || Pseudo || Expands to AUIPC + ADDI (or LW in PIC)
+LLA rd, symbol       || rd := &symbol (local)            || Load local symbol address (always PC-relative)              || Pseudo || Expands to AUIPC + ADDI
+
+# --- ARITHMETIC ---
+ADD rd, rs1, rs2     || rd := rs1 + rs2                  || Add two registers (wraps mod 2^32)                          || R      || RV32I; no overflow trap
+ADDI rd, rs1, imm12  || rd := rs1 + sext(imm12)          || Add sign-extended 12-bit immediate                          || I      || RV32I; imm12: -2048..+2047
+SUB rd, rs1, rs2     || rd := rs1 - rs2                  || Subtract register rs2 from rs1 (wraps mod 2^32)             || R      || RV32I; no borrow/overflow trap
+MV rd, rs            || rd := rs                         || Copy register                                               || Pseudo || Expands to ADDI rd, rs, 0
+NEG rd, rs           || rd := -rs                        || Two's-complement negate register                            || Pseudo || Expands to SUB rd, zero, rs
+NOP                  || —                                || No operation (advances PC by 4)                             || Pseudo || Expands to ADDI zero, zero, 0
+
+# --- MULTIPLY & DIVIDE (RV32M) ---
+MUL rd, rs1, rs2     || rd := (rs1 * rs2)[31:0]          || Multiply (low 32 bits of 64-bit product)                    || R      || RV32M; signed & unsigned identical
+MULH rd, rs1, rs2    || rd := (s64(rs1) * s64(rs2))[63:32] || Signed × signed multiply (upper 32 bits)                  || R      || RV32M
+MULHSU rd, rs1, rs2  || rd := (s64(rs1) * u64(rs2))[63:32] || Signed rs1 × unsigned rs2 multiply (upper 32 bits)        || R      || RV32M; operand order matters
+MULHU rd, rs1, rs2   || rd := (u64(rs1) * u64(rs2))[63:32] || Unsigned × unsigned multiply (upper 32 bits)              || R      || RV32M
+DIV rd, rs1, rs2     || rd := s32(rs1 / rs2)             || Signed 32-bit divide (truncates toward zero)                || R      || RV32M; never traps (div0 -> -1)
+DIVU rd, rs1, rs2    || rd := u32(rs1 / rs2)             || Unsigned 32-bit divide (truncates toward zero)              || R      || RV32M; never traps (div0 -> 0xFFFFFFFF)
+REM rd, rs1, rs2     || rd := s32(rs1 % rs2)             || Signed 32-bit remainder (sign matches dividend rs1)         || R      || RV32M; never traps (div0 -> rs1)
+REMU rd, rs1, rs2    || rd := u32(rs1 % rs2)             || Unsigned 32-bit remainder                                   || R      || RV32M; never traps (div0 -> rs1)
+
+# --- LOGIC ---
+AND rd, rs1, rs2     || rd := rs1 & rs2                  || Bitwise AND of two registers                                || R      || RV32I
+ANDI rd, rs1, imm12  || rd := rs1 & sext(imm12)          || Bitwise AND with sign-extended 12-bit immediate             || I      || RV32I; imm12: -2048..+2047
+OR rd, rs1, rs2      || rd := rs1 | rs2                  || Bitwise OR of two registers                                 || R      || RV32I
+ORI rd, rs1, imm12   || rd := rs1 | sext(imm12)          || Bitwise OR with sign-extended 12-bit immediate              || I      || RV32I; imm12: -2048..+2047
+XOR rd, rs1, rs2     || rd := rs1 ^ rs2                  || Bitwise exclusive OR (XOR) of two registers                 || R      || RV32I
+XORI rd, rs1, imm12  || rd := rs1 ^ sext(imm12)          || Bitwise XOR with sign-extended 12-bit immediate             || I      || RV32I; imm12: -2048..+2047
+NOT rd, rs           || rd := ~rs                        || Bitwise NOT (one's complement)                              || Pseudo || Expands to XORI rd, rs, -1
+
+# --- SHIFT ---
+SLL rd, rs1, rs2     || rd := rs1 << rs2[4:0]            || Logical shift left by register                              || R      || RV32I; uses low 5 bits of rs2
+SLLI rd, rs1, shamt  || rd := rs1 << shamt               || Logical shift left by immediate (0..31)                     || I      || RV32I; shamt: 0..31
+SRL rd, rs1, rs2     || rd := u32(rs1) >> rs2[4:0]       || Logical shift right by register (zero-fill)                 || R      || RV32I; uses low 5 bits of rs2
+SRLI rd, rs1, shamt  || rd := u32(rs1) >> shamt          || Logical shift right by immediate (zero-fill)                || I      || RV32I; shamt: 0..31
+SRA rd, rs1, rs2     || rd := s32(rs1) >> rs2[4:0]       || Arithmetic shift right by register (sign-extend)            || R      || RV32I; uses low 5 bits of rs2
+SRAI rd, rs1, shamt  || rd := s32(rs1) >> shamt          || Arithmetic shift right by immediate (sign-extend)           || I      || RV32I; shamt: 0..31
+
+# --- COMPARE ---
+SLT rd, rs1, rs2     || rd := (s32(rs1) < s32(rs2)) ? 1 : 0       || Set rd to 1 if rs1 < rs2 (signed), else 0          || R      || RV32I
+SLTI rd, rs1, imm12  || rd := (s32(rs1) < sext(imm12)) ? 1 : 0    || Set rd to 1 if rs1 < imm12 (signed), else 0        || I      || RV32I; imm12: -2048..+2047
+SLTU rd, rs1, rs2    || rd := (u32(rs1) < u32(rs2)) ? 1 : 0       || Set rd to 1 if rs1 < rs2 (unsigned), else 0        || R      || RV32I
+SLTIU rd, rs1, imm12 || rd := (u32(rs1) < u32(sext(imm12))) ? 1:0 || Set rd to 1 if rs1 < sext(imm12) (unsigned), else 0|| I      || RV32I; imm12 sign-extended then unsigned cmp
+SEQZ rd, rs          || rd := (rs == 0) ? 1 : 0                   || Set rd to 1 if rs == 0, else 0                     || Pseudo || Expands to SLTIU rd, rs, 1
+SNEZ rd, rs          || rd := (rs != 0) ? 1 : 0                   || Set rd to 1 if rs != 0, else 0                     || Pseudo || Expands to SLTU rd, zero, rs
+SLTZ rd, rs          || rd := (s32(rs) < 0) ? 1 : 0               || Set rd to 1 if rs < 0 (signed), else 0             || Pseudo || Expands to SLT rd, rs, zero
+SGTZ rd, rs          || rd := (s32(rs) > 0) ? 1 : 0               || Set rd to 1 if rs > 0 (signed), else 0             || Pseudo || Expands to SLT rd, zero, rs
+
+# --- LOAD ---
+LW rd, imm12(rs1)    || rd := [rs1 + sext(imm12)]                 || Load 32-bit word from base + signed offset         || I      || RV32I; imm12: -2048..+2047
+LW rd, symbol        || rd := [symbol]                            || Load 32-bit word from global symbol (PC-relative)  || Pseudo || Expands to AUIPC rd + LW rd, lo(rd)
+LH rd, imm12(rs1)    || rd := SignExt([rs1 + sext(imm12)]16)      || Load signed 16-bit halfword (sign-extended)        || I      || RV32I; imm12: -2048..+2047
+LH rd, symbol        || rd := SignExt([symbol]16)                 || Load signed halfword from global symbol            || Pseudo || Expands to AUIPC rd + LH rd, lo(rd)
+LHU rd, imm12(rs1)   || rd := ZeroExt([rs1 + sext(imm12)]16)      || Load unsigned 16-bit halfword (zero-extended)      || I      || RV32I; imm12: -2048..+2047
+LHU rd, symbol       || rd := ZeroExt([symbol]16)                 || Load unsigned halfword from global symbol          || Pseudo || Expands to AUIPC rd + LHU rd, lo(rd)
+LB rd, imm12(rs1)    || rd := SignExt([rs1 + sext(imm12)]8)       || Load signed 8-bit byte (sign-extended)             || I      || RV32I; imm12: -2048..+2047
+LB rd, symbol        || rd := SignExt([symbol]8)                  || Load signed byte from global symbol                || Pseudo || Expands to AUIPC rd + LB rd, lo(rd)
+LBU rd, imm12(rs1)   || rd := ZeroExt([rs1 + sext(imm12)]8)       || Load unsigned 8-bit byte (zero-extended)           || I      || RV32I; imm12: -2048..+2047
+LBU rd, symbol       || rd := ZeroExt([symbol]8)                  || Load unsigned byte from global symbol              || Pseudo || Expands to AUIPC rd + LBU rd, lo(rd)
+
+# --- STORE ---
+SW rs2, imm12(rs1)   || [rs1 + sext(imm12)] := rs2                || Store 32-bit word to base + signed offset          || S      || RV32I; imm12: -2048..+2047
+SW rs2, symbol, rt   || [symbol] := rs2                           || Store word to global symbol (uses scratch reg rt)  || Pseudo || Expands to AUIPC rt + SW rs2, lo(rt)
+SH rs2, imm12(rs1)   || [rs1 + sext(imm12)]16 := rs2[15:0]        || Store low 16-bit halfword to base + signed offset  || S      || RV32I; imm12: -2048..+2047
+SH rs2, symbol, rt   || [symbol]16 := rs2[15:0]                   || Store halfword to global symbol (scratch reg rt)   || Pseudo || Expands to AUIPC rt + SH rs2, lo(rt)
+SB rs2, imm12(rs1)   || [rs1 + sext(imm12)]8 := rs2[7:0]          || Store low 8-bit byte to base + signed offset       || S      || RV32I; imm12: -2048..+2047
+SB rs2, symbol, rt   || [symbol]8 := rs2[7:0]                     || Store byte to global symbol (uses scratch reg rt)  || Pseudo || Expands to AUIPC rt + SB rs2, lo(rt)
+
+# --- BRANCH ---
+BEQ rs1, rs2, label  || if rs1 == rs2 then PC := label            || Branch if equal                                    || B      || RV32I; ±4 KiB
+BNE rs1, rs2, label  || if rs1 != rs2 then PC := label            || Branch if not equal                                || B      || RV32I; ±4 KiB
+BLT rs1, rs2, label  || if s32(rs1) < s32(rs2) then PC := label   || Branch if less than (signed)                       || B      || RV32I; ±4 KiB
+BGE rs1, rs2, label  || if s32(rs1) >= s32(rs2) then PC := label  || Branch if greater than or equal (signed)           || B      || RV32I; ±4 KiB
+BLTU rs1, rs2, label || if u32(rs1) < u32(rs2) then PC := label   || Branch if less than (unsigned)                     || B      || RV32I; ±4 KiB
+BGEU rs1, rs2, label || if u32(rs1) >= u32(rs2) then PC := label  || Branch if greater than or equal (unsigned)         || B      || RV32I; ±4 KiB
+BEQZ rs, label       || if rs == 0 then PC := label               || Branch if equal to zero                            || Pseudo || Expands to BEQ rs, zero, label
+BNEZ rs, label       || if rs != 0 then PC := label               || Branch if not equal to zero                        || Pseudo || Expands to BNE rs, zero, label
+BLTZ rs, label       || if s32(rs) < 0 then PC := label           || Branch if less than zero (signed)                  || Pseudo || Expands to BLT rs, zero, label
+BGEZ rs, label       || if s32(rs) >= 0 then PC := label          || Branch if greater than or equal to zero (signed)   || Pseudo || Expands to BGE rs, zero, label
+BLEZ rs, label       || if s32(rs) <= 0 then PC := label          || Branch if less than or equal to zero (signed)      || Pseudo || Expands to BGE zero, rs, label
+BGTZ rs, label       || if s32(rs) > 0 then PC := label           || Branch if greater than zero (signed)               || Pseudo || Expands to BLT zero, rs, label
+BGT rs1, rs2, label  || if s32(rs1) > s32(rs2) then PC := label   || Branch if greater than (signed)                    || Pseudo || Expands to BLT rs2, rs1, label
+BLE rs1, rs2, label  || if s32(rs1) <= s32(rs2) then PC := label  || Branch if less than or equal (signed)              || Pseudo || Expands to BGE rs2, rs1, label
+BGTU rs1, rs2, label || if u32(rs1) > u32(rs2) then PC := label   || Branch if greater than (unsigned)                  || Pseudo || Expands to BLTU rs2, rs1, label
+BLEU rs1, rs2, label || if u32(rs1) <= u32(rs2) then PC := label  || Branch if less than or equal (unsigned)            || Pseudo || Expands to BGEU rs2, rs1, label
+
+# --- JUMP ---
+JAL rd, label        || rd := PC + 4; PC := label                 || Jump and link (direct PC-relative call/jump)       || J      || RV32I; ±1 MiB
+JAL label            || ra := PC + 4; PC := label                 || Jump and link (shorthand with rd = ra)             || Pseudo || RV32I; expands to JAL ra, label (±1 MiB)
+JALR rd, imm12(rs1)  || t := PC + 4; PC := (rs1 + sext(imm12)) & ~1; rd := t || Jump and link register (indirect call/jump/return) || I || RV32I; imm12: -2048..+2047; clears bit 0
+JALR rd, rs1, imm12  || t := PC + 4; PC := (rs1 + sext(imm12)) & ~1; rd := t || Jump and link register (3-operand syntax)          || I || RV32I; imm12: -2048..+2047; clears bit 0
+JALR rs1             || ra := PC + 4; PC := rs1 & ~1              || Indirect call via register (shorthand rd=ra, imm=0)|| Pseudo || Expands to JALR ra, 0(rs1)
+J label              || PC := label                               || Unconditional PC-relative jump                     || Pseudo || Expands to JAL zero, label (±1 MiB)
+JR rs                || PC := rs & ~1                             || Indirect jump via register (no link)               || Pseudo || Expands to JALR zero, 0(rs)
+RET                  || PC := ra & ~1                             || Return from subroutine                             || Pseudo || Expands to JALR zero, 0(ra)
+CALL symbol          || ra := PC + 8; PC := symbol                || Far subroutine call (full 32-bit PC-relative range)|| Pseudo || Expands to AUIPC ra + JALR ra, lo(ra)
+CALL rd, symbol      || rd := PC + 8; PC := symbol                || Far subroutine call with explicit link register    || Pseudo || Expands to AUIPC rd + JALR rd, lo(rd)
+TAIL symbol          || PC := symbol (clobbers t1)                || Far tail call (full 32-bit range, preserves ra)    || Pseudo || Expands to AUIPC t1 + JALR zero, lo(t1)
+
+# --- CSR (Zicsr) ---
+CSRRW rd, csr, rs1   || t := CSR; CSR := rs1; rd := t             || Atomic read/write CSR                              || I      || Zicsr; skips CSR read if rd == zero
+CSRRS rd, csr, rs1   || t := CSR; CSR := t | rs1; rd := t         || Atomic read and set bits in CSR                    || I      || Zicsr; skips CSR write if rs1 == zero
+CSRRC rd, csr, rs1   || t := CSR; CSR := t & ~rs1; rd := t        || Atomic read and clear bits in CSR                  || I      || Zicsr; skips CSR write if rs1 == zero
+CSRRWI rd, csr, uimm5|| t := CSR; CSR := uimm5; rd := t           || Atomic read/write CSR with 5-bit unsigned immediate|| I      || Zicsr; uimm5: 0..31; skips read if rd == zero
+CSRRSI rd, csr, uimm5|| t := CSR; CSR := t | uimm5; rd := t       || Atomic read and set CSR bits with 5-bit immediate  || I      || Zicsr; uimm5: 0..31; skips write if uimm5 == 0
+CSRRCI rd, csr, uimm5|| t := CSR; CSR := t & ~uimm5; rd := t      || Atomic read and clear CSR bits with 5-bit immediate|| I      || Zicsr; uimm5: 0..31; skips write if uimm5 == 0
+CSRR rd, csr         || rd := CSR                                 || Read CSR (no write side effect)                    || Pseudo || Expands to CSRRS rd, csr, zero
+CSRW csr, rs         || CSR := rs                                 || Write CSR (no read side effect)                    || Pseudo || Expands to CSRRW zero, csr, rs
+CSRS csr, rs         || CSR |= rs                                 || Set CSR bits using register mask                   || Pseudo || Expands to CSRRS zero, csr, rs
+CSRC csr, rs         || CSR &= ~rs                                || Clear CSR bits using register mask                 || Pseudo || Expands to CSRRC zero, csr, rs
+CSRWI csr, uimm5     || CSR := uimm5                              || Write CSR with 5-bit unsigned immediate (0..31)    || Pseudo || Expands to CSRRWI zero, csr, uimm5
+CSRSI csr, uimm5     || CSR |= uimm5                              || Set CSR bits with 5-bit unsigned immediate (0..31) || Pseudo || Expands to CSRRSI zero, csr, uimm5
+CSRCI csr, uimm5     || CSR &= ~uimm5                             || Clear CSR bits with 5-bit unsigned immediate       || Pseudo || Expands to CSRRCI zero, csr, uimm5
+RDCYCLE rd           || rd := cycle[31:0]                         || Read 64-bit cycle counter (low 32 bits)            || Pseudo || Zicsr; CSRRS rd, cycle, zero
+RDCYCLEH rd          || rd := cycle[63:32]                        || Read 64-bit cycle counter (high 32 bits)           || Pseudo || Zicsr; CSRRS rd, cycleh, zero
+RDINSTRET rd         || rd := instret[31:0]                       || Read 64-bit retired-instruction counter (low 32)   || Pseudo || Zicsr; CSRRS rd, instret, zero
+RDINSTRETH rd        || rd := instret[63:32]                      || Read 64-bit retired-instruction counter (high 32)  || Pseudo || Zicsr; CSRRS rd, instreth, zero
+RDTIME rd            || rd := time[31:0]                          || Read 64-bit real-time wall-clock counter (low 32)  || Pseudo || Zicsr; CSRRS rd, time, zero
+RDTIMEH rd           || rd := time[63:32]                         || Read 64-bit real-time wall-clock counter (high 32) || Pseudo || Zicsr; CSRRS rd, timeh, zero
+
+# --- SYSTEM ---
+FENCE pred, succ     || Fence(pred -> succ)                       || Order memory and I/O accesses across pred/succ sets|| I      || RV32I; default: FENCE iorw, iorw
+FENCE                || Fence(iorw -> iorw)                       || Full memory and I/O ordering fence                 || Pseudo || RV32I; shorthand for FENCE iorw, iorw
+FENCE.TSO            || Fence(rw->rw, r->w)                       || Total Store Ordering memory fence (r->rw, w->w)    || I      || RV32I; hints TSO ordering
+FENCE.I              || SyncInstrFetch()                          || Synchronize instruction stream with prior stores   || I      || Zifencei; required after writing code
+ECALL                || RaiseException(EnvCall)                   || Environment call (system call / trap to handler)   || I      || RV32I; sets mcause = 11 in M-mode
+EBREAK               || RaiseException(Breakpoint)                || Software breakpoint (halt debugger / mcause = 3)   || I      || RV32I; mcause = 3
+MRET                 || PC := mepc; restore MIE/priv              || Return from Machine-mode trap/interrupt handler    || R      || Privileged (M-mode only)
+WFI                  || WaitForInterrupt()                        || Stall/sleep until enabled interrupt is pending     || R      || Privileged (M-mode); hint
+PAUSE                || HintPause()                               || Spin-wait pause hint (reduces power/contention)    || I      || Zihintpause (encodes as FENCE w, 0)
+
+[aliases]
+# alias || target
+fencei || fence.i
+
+[registers]
+# name || description
+zero || Hardwired constant 0 (x0; writes are discarded).
+ra   || Return address (x1; caller-saved link register for JAL/CALL/RET).
+sp   || Stack pointer (x2; callee-saved, full-descending, 16-byte aligned at public ABI calls).
+gp   || Global pointer (x3; linker-relaxed access to ±2 KiB static data).
+tp   || Thread pointer (x4; thread-local storage).
+t0   || Temporary / scratch register x5 (caller-saved; also alternate link reg).
+t1   || Temporary / scratch register x6 (caller-saved; clobbered by TAIL).
+t2   || Temporary / scratch register x7 (caller-saved).
+s0   || Saved register 0 / optional Frame Pointer (x8; callee-saved).
+fp   || Frame pointer alias for s0 (x8; callee-saved).
+s1   || Saved register 1 (x9; callee-saved).
+a0   || Function argument 0 / return value 0 (x10; caller-saved).
+a1   || Function argument 1 / return value 1 (x11; caller-saved).
+a2   || Function argument 2 (x12; caller-saved).
+a3   || Function argument 3 (x13; caller-saved).
+a4   || Function argument 4 (x14; caller-saved).
+a5   || Function argument 5 (x15; caller-saved).
+a6   || Function argument 6 (x16; caller-saved).
+a7   || Function argument 7 / syscall number in Linux/SBI (x17; caller-saved).
+s2   || Saved register 2 (x18; callee-saved).
+s3   || Saved register 3 (x19; callee-saved).
+s4   || Saved register 4 (x20; callee-saved).
+s5   || Saved register 5 (x21; callee-saved).
+s6   || Saved register 6 (x22; callee-saved).
+s7   || Saved register 7 (x23; callee-saved).
+s8   || Saved register 8 (x24; callee-saved).
+s9   || Saved register 9 (x25; callee-saved).
+s10  || Saved register 10 (x26; callee-saved).
+s11  || Saved register 11 (x27; callee-saved).
+t3   || Temporary / scratch register x28 (caller-saved).
+t4   || Temporary / scratch register x29 (caller-saved).
+t5   || Temporary / scratch register x30 (caller-saved).
+t6   || Temporary / scratch register x31 (caller-saved).
+x0   || Hardwired constant 0 (ABI: zero).
+x1   || Return address (ABI: ra; caller-saved).
+x2   || Stack pointer (ABI: sp; callee-saved).
+x3   || Global pointer (ABI: gp).
+x4   || Thread pointer (ABI: tp).
+x5   || Temporary / scratch register (ABI: t0; caller-saved).
+x6   || Temporary / scratch register (ABI: t1; caller-saved).
+x7   || Temporary / scratch register (ABI: t2; caller-saved).
+x8   || Saved register 0 / Frame Pointer (ABI: s0/fp; callee-saved).
+x9   || Saved register 1 (ABI: s1; callee-saved).
+x10  || Function argument 0 / return value 0 (ABI: a0; caller-saved).
+x11  || Function argument 1 / return value 1 (ABI: a1; caller-saved).
+x12  || Function argument 2 (ABI: a2; caller-saved).
+x13  || Function argument 3 (ABI: a3; caller-saved).
+x14  || Function argument 4 (ABI: a4; caller-saved).
+x15  || Function argument 5 (ABI: a5; caller-saved).
+x16  || Function argument 6 (ABI: a6; caller-saved).
+x17  || Function argument 7 (ABI: a7; caller-saved).
+x18  || Saved register 2 (ABI: s2; callee-saved).
+x19  || Saved register 3 (ABI: s3; callee-saved).
+x20  || Saved register 4 (ABI: s4; callee-saved).
+x21  || Saved register 5 (ABI: s5; callee-saved).
+x22  || Saved register 6 (ABI: s6; callee-saved).
+x23  || Saved register 7 (ABI: s7; callee-saved).
+x24  || Saved register 8 (ABI: s8; callee-saved).
+x25  || Saved register 9 (ABI: s9; callee-saved).
+x26  || Saved register 10 (ABI: s10; callee-saved).
+x27  || Saved register 11 (ABI: s11; callee-saved).
+x28  || Temporary / scratch register (ABI: t3; caller-saved).
+x29  || Temporary / scratch register (ABI: t4; caller-saved).
+x30  || Temporary / scratch register (ABI: t5; callee-saved).
+x31  || Temporary / scratch register (ABI: t6; callee-saved).
+
+[csrs]
+# name || address || description
+mstatus   || 0x300 || Machine Status: MIE[3] (global IRQ enable), MPIE[7] (prior MIE), MPP[12:11] (prior priv mode).
+misa      || 0x301 || Machine ISA: reports XLEN (bits 31:30) and implemented extensions (I, M, A, C, F, ...).
+mie       || 0x304 || Machine Interrupt Enable: MSIE[3] (SW IRQ), MTIE[7] (timer), MEIE[11] (external).
+mtvec     || 0x305 || Machine Trap-Vector Base: BASE[31:2] + MODE[1:0] (0=Direct, 1=Vectored interrupts).
+mscratch  || 0x340 || Machine Scratch: dedicated 32-bit scratch register for trap handlers (e.g. swap SP).
+mepc      || 0x341 || Machine Exception PC: interrupted/faulting instruction PC (restored by MRET).
+mcause    || 0x342 || Machine Trap Cause: bit 31 = 1 for Interrupt, 0 for Exception; bits [30:0] = cause code.
+mtval     || 0x343 || Machine Trap Value: faulting virtual/memory address or illegal instruction encoding.
+mip       || 0x344 || Machine Interrupt Pending: MSIP[3], MTIP[7], MEIP[11].
+mcycle    || 0xB00 || Machine 64-bit cycle counter (low 32 bits).
+mcycleh   || 0xB80 || Machine 64-bit cycle counter (high 32 bits).
+minstret  || 0xB02 || Machine 64-bit retired instruction counter (low 32 bits).
+minstreth || 0xB82 || Machine 64-bit retired instruction counter (high 32 bits).
+mhartid   || 0xF14 || Hardware Thread (Hart) ID (read-only; 0 on single-core MCUs).
+cycle     || 0xC00 || Unprivileged 64-bit cycle counter (low 32 bits; read-only).
+cycleh    || 0xC80 || Unprivileged 64-bit cycle counter (high 32 bits; read-only).
+time      || 0xC01 || Unprivileged 64-bit real-time wall-clock counter (low 32 bits; read-only).
+timeh     || 0xC81 || Unprivileged 64-bit real-time wall-clock counter (high 32 bits; read-only).
+instret   || 0xC02 || Unprivileged 64-bit retired instruction counter (low 32 bits; read-only).
+instreth  || 0xC82 || Unprivileged 64-bit retired instruction counter (high 32 bits; read-only).
+
+[forth-registers]
+# alias || native
+FW    || s1 (x9)
+FIP   || s2 (x18)
+TOS   || s3 (x19)
+DSP   || s4 (x20)
+RSP   || s5 (x21)
+UP    || s6 (x22)
+DBG   || s7 (x23)
+DEBUG || s7 (x23)
+
+[operands]
+# token || description
+rd         || Destination register (x0..x31; writes to x0/zero are discarded).
+rs         || Source register.
+rs1        || First source or base address register.
+rs2        || Second source register (or value to store).
+rt         || Scratch register used for address formation.
+imm12      || Signed 12-bit immediate (-2048..+2047).
+imm20      || 20-bit upper immediate (0..0xFFFFF).
+imm32      || Arbitrary 32-bit immediate constant.
+imm12(rs1) || Signed 12-bit byte offset (-2048..+2047) and base register rs1.
+shamt      || 5-bit shift amount (0..31).
+uimm5      || 5-bit unsigned immediate (0..31).
+csr        || CSR name (e.g. mstatus, mtvec, mcause, mepc) or 12-bit CSR address.
+label      || PC-relative branch or jump target label.
+symbol     || Target symbol name.
+pred       || Predecessor ordering set (combinations of i, o, r, w).
+succ       || Successor ordering set (combinations of i, o, r, w).
+
+[directives]
+# directive || syntax || description
+.2byte     || .2byte expression[, expression...]  || Emit 16-bit values.
+.4byte     || .4byte expression[, expression...]  || Emit 32-bit values.
+.8byte     || .8byte expression[, expression...]  || Emit 64-bit values.
+.attribute || .attribute tag, value               || Record a RISC-V object-file attribute.
+.comm      || .comm symbol, length[, alignment]   || Declare a common symbol with the requested size and optional alignment.
+.double    || .double expression[, expression...] || Emit double-precision floating-point values.
+.dword     || .dword expression[, expression...]  || Emit 64-bit values.
+.float     || .float expression[, expression...]  || Emit single-precision floating-point values.
+.half      || .half expression[, expression...]   || Emit 16-bit values.
+.insn      || .insn format, fields...             || Encode an instruction from its RISC-V format and fields.
+.long      || .long expression[, expression...]   || Emit 32-bit values.
+.option    || .option option                      || Set a RISC-V assembler option, such as `rvc` or `norvc`.
+.p2align   || .p2align exponent[, fill[, max]]    || Align to a boundary of 2 raised to the exponent bytes.
+.quad      || .quad expression[, expression...]   || Emit 64-bit values.
+.zero      || .zero size[, fill]                  || Emit the requested number of zero or fill bytes.

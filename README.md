@@ -22,7 +22,7 @@ Extension matching is case-sensitive. Include the leading dot in extension setti
 
 ## Syntax highlighting
 
-ARM highlighting covers Cortex-M3 Thumb and Thumb-2 instructions. RISC-V highlighting covers RV32I and common RV32M/Zicsr instructions. Both grammars recognize registers, directives, numbers, labels, comments, and strings. AmForth macros discovered in the workspace are also highlighted in assembly.
+ARM highlighting covers Cortex-M3/M4/M4F Thumb and Thumb-2 instructions. RISC-V highlighting covers RV32I and common RV32M/Zicsr instructions. Both grammars recognize registers, directives, numbers, labels, comments, and strings. AmForth macros discovered in the workspace are also highlighted in assembly.
 
 ![hilite-arm](doc/img/hilite-arm.png)
 
@@ -93,7 +93,7 @@ Syntax coloring is handled by the TextMate grammars in `syntaxes/`: `arm.tmLangu
 
 Editor intelligence is registered in `extension.js` as language providers:
 
-* Architecture-specific assembly tables, completion providers, and signature-help providers supply instruction and directive help, active-parameter hints, operand-aware register and label suggestions, and ARM/RISC-V register mappings.
+* Architecture-specific assembly reference tables are stored as plain-text files under `data/` (`data/common.txt`, `data/arm.txt`, and `data/riscv.txt`), aligned with [arm-cortex-m-refcard.html](doc/arm-cortex-m-refcard.html) and [rv32im-refcard.html](doc/rv32im-refcard.html), and loaded at runtime to power instruction, register, CSR, condition, and directive hover, completion, and signature help.
 * Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup. The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, signature help, and hover.
 * An inlay-hint provider annotates RISC-V registers used by the Forth engine. TextMate grammars do static lexical highlighting; macro names are added with semantic tokens at runtime.
 
