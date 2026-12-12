@@ -9,7 +9,7 @@ Potential VS Code IntelliSense and editor-intelligence additions for `amforth-ar
 - [x] **2. Document Outline & Breadcrumbs** (`registerDocumentSymbolProvider`)
   - **Forth**: List `: word`, `constant`, `variable`, `value`, `2constant`, `user`, `create`, etc., with stack-effect comments as detail.
   - **Assembly**: List labels, `.macro` definitions, `.equ`/`.set` constants, and AmForth dictionary macros (`CODEWORD`, `COLON`, etc.).
-- [ ] **3. Workspace Symbol Search** (`registerWorkspaceSymbolProvider`)
+- [x] **3. Workspace Symbol Search** (`registerWorkspaceSymbolProvider`)
   - Enable `Ctrl+T` / `Cmd+T` lookup across `amforth.toc` words, `macros.inc` macros, and `amforth.sym` symbols.
 - [ ] **4. Expanded Go to Definition & Document Links** (`registerDefinitionProvider`, `registerDocumentLinkProvider`)
   - Support punctuation Forth words in Go to Definition (e.g., `+`, `@`, `!`, `c@`, `>r`, `0=`).

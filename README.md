@@ -1,6 +1,6 @@
 # amforth32 Forth and ARM/RISC-V Assembly
 
-VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, signature help, hover help, document outline and breadcrumbs, and dictionary navigation; it does not assemble or run source files.
+VS Code language support for Forth and GNU-style ARM and RISC-V assembly used by [amforth32](https://github.com/amforth32/amforth32). The extension provides syntax highlighting, completions, signature help, hover help, document outline and breadcrumbs, workspace symbol search, and dictionary navigation; it does not assemble or run source files.
 
 
 ## Languages and file assignment
@@ -72,6 +72,14 @@ The VS Code **Outline** view, **Breadcrumbs**, and **Go to Symbol in Editor** (`
 * **Assembly**: Lists `.macro ... .endm` definitions, `.equ`/`.eqv`/`.set`/`=` constants (plus ARM `.req` register aliases), AmForth32 dictionary macros (`CODEWORD`, `NOCODE`, `COLON`, `NOCOLON`, `IMMED`, `NOIMMED`, `NONAME`, `HEADLESS`, `ENVIRONMENT`, `ARM_COLON`, `DATA`, `NODATA`, `CONSTANT`, `NOCON`, `ENV_CONSTANT`, `ARM_CONSTANT`, `VARIABLE`, `NOVAR`, `DVARIABLE`, `NODVAR`, `NVARIABLE`, `NONVAR`, `USER`, `UVAR`, `VALUE`, `NOVAL`, `PVALUE`, `NOPVAL`, `DEFER`, `UDEFER`, `CODEALIAS`, `COLONALIAS`, and RISC-V `CSR`), and named labels (nesting inner labels under their enclosing dictionary macro block and local `.L` labels under top-level labels).
 
 
+## Workspace Symbol Search
+
+Press **Ctrl+T** / **Cmd+T** (**Go to Symbol in Workspace**) to search across workspace definitions with known source locations:
+
+* **Forth dictionary words & associated symbols** (`amforth.toc`): Matches Forth words (including punctuation words such as `+`, `@`, `c@`, and `>r`) as well as their generated assembler symbols (`XT_`, `PFA_`, `VE_`, `_`, and base symbol name), showing a single deduplicated entry per word (preferring the active editor's nearest `amforth.toc`) with its macro type, stack effect, and source path.
+* **Assembler macros** (`macros.inc`): Matches `.macro` definitions across `core/`, `arm/`, and `rv/` macro includes, showing parameters and file paths and jumping directly to each `.macro` declaration.
+
+
 ## Go to Definition
 
 Press **F12** or use **Ctrl/Cmd-click** on Forth words and generated dictionary labels in Forth or assembly files. The extension resolves dictionary names and generated labels such as `XT_`, `VE_`, `PFA_`, and `_` forms to the source location recorded in the TOC.
@@ -104,6 +112,7 @@ Editor intelligence is registered in `extension.js` as language providers:
 * Architecture-specific assembly reference tables are stored as plain-text files under `data/` (`data/common.txt`, `data/arm.txt`, and `data/riscv.txt`), aligned with [arm-cortex-m-refcard.html](doc/arm-cortex-m-refcard.html) and [rv32im-refcard.html](doc/rv32im-refcard.html), and loaded at runtime to power instruction, register, CSR, condition, and directive hover, completion, and signature help.
 * Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup. The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, signature help, and hover.
 * Document symbol providers power the Outline view, Breadcrumbs, and in-editor symbol navigation for Forth definitions and ARM/RISC-V labels, macros, constants, and AmForth dictionary headers.
+* A workspace symbol provider (`Ctrl+T` / `Cmd+T`) indexes cached `amforth.toc` words (and their associated assembler symbols) alongside `macros.inc` macro definitions across the workspace.
 * An inlay-hint provider annotates RISC-V registers used by the Forth engine. TextMate grammars do static lexical highlighting; macro names are added with semantic tokens at runtime.
 
 Workspace-backed data is cached after reading and watched for create, change, and delete events, so edits to TOCs, symbol files, and macro includes refresh subsequent lookups. Keep architecture-specific behavior in the corresponding provider or grammar, and keep language IDs and manifest paths aligned with files on disk when adding a language feature.

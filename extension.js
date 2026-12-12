@@ -389,7 +389,9 @@ function makeProvider(archData) {
  */
 function parseForthToc(contents, tocUri) {
   const words = new Map();
-  for (const originalLine of contents.split(/\r?\n/)) {
+  const lines = contents.split(/\r?\n/);
+  for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
+    const originalLine = lines[lineNumber];
     const definition = originalLine.match(/^\s*[A-Za-z_]+\s+"([^"]+)"/);
     if (!definition) continue;
 
@@ -431,7 +433,16 @@ function parseForthToc(contents, tocUri) {
     // The symbol is the first field after the word and comma. Match the
     // original row because comments may appear before `@ path:line`.
     const symbol = originalLine.match(/,\s*([^\s,@]+)/)?.[1];
-    const entry = { word, symbol, location, tocUri, type: originalLine.match(/^\s*([A-Za-z_]+)/)?.[1]?.toUpperCase() || '', signature, description };
+    const wordCol = originalLine.indexOf(`"${word}"`);
+    const tocLocation = tocUri
+      ? new vscode.Location(
+        tocUri,
+        wordCol >= 0
+          ? new vscode.Range(lineNumber, wordCol + 1, lineNumber, wordCol + 1 + word.length)
+          : new vscode.Position(lineNumber, 0)
+      )
+      : undefined;
+    const entry = { word, symbol, location, tocLocation, tocUri, type: originalLine.match(/^\s*([A-Za-z_]+)/)?.[1]?.toUpperCase() || '', signature, description };
     const key = word.toLowerCase();
     const previous = words.get(key);
     const completeness = value => Number(!!value.signature) + Number(!!value.description);
@@ -448,10 +459,11 @@ function parseForthToc(contents, tocUri) {
 function parseAmforthSymbols(contents) {
   const symbols = new Map();
   for (const line of contents.split(/\r?\n/)) {
-    // GNU objdump --syms: address, flags, section, size, name.
-    const match = line.match(/^(0x)?([0-9a-f]+)\s+(\S+)\s+(\S+)\s+(0x)?([0-9a-f]+)\s+(\S+)$/i);
+    // GNU objdump --syms: address, flags (one or more flag columns), section, size, name.
+    const match = line.match(/^(0x)?([0-9a-f]+)[ \t]+(\S+(?:[ \t]+\S+)*)[ \t]+(\S+)[ \t]+(0x)?([0-9a-f]+)[ \t]+(\S+)$/i);
     if (!match || match[7].startsWith('.')) continue;
-    const [, addressPrefix, addressValue, flags, section, sizePrefix, sizeValue, name] = match;
+    const [, addressPrefix, addressValue, rawFlags, section, sizePrefix, sizeValue, name] = match;
+    const flags = rawFlags.replace(/[ \t]+/g, ' ');
     const address = `${addressPrefix || ''}${addressValue}`;
     const size = `${sizePrefix || ''}${sizeValue}`;
     symbols.set(name.toLowerCase(), { name, address, flags, section, size });
@@ -483,7 +495,7 @@ function makeSymbolProvider(context) {
 
   /** Walks upward from `document`'s directory to find the nearest `build/amforth.sym`. */
   async function findNearestSymbolsFile(document) {
-    if (!document.uri || document.uri.scheme !== 'file') return undefined;
+    if (!document?.uri || document.uri.scheme !== 'file') return undefined;
     let directory = path.dirname(document.uri.fsPath);
     while (true) {
       const candidate = vscode.Uri.file(path.join(directory, 'build', 'amforth.sym'));
@@ -553,26 +565,32 @@ function makeForthProvider(context, symbolProvider) {
   const loading = new Map();
   const nearestTocCache = new Map();
   const lookupCache = new WeakMap();
-  const invalidate = uri => {
+  let allTocFilesCache;
+  let allTocFilesLoading;
+  let tocListVersion = 0;
+  const invalidate = (uri, invalidateFileList = false) => {
     if (uri) {
       // Drop both a completed parse and an in-flight parse for the changed TOC.
       cachedWords.delete(uri.fsPath);
       loading.delete(uri.fsPath);
+    }
+    if (invalidateFileList) {
+      allTocFilesCache = undefined;
+      allTocFilesLoading = undefined;
+      tocListVersion += 1;
     }
     // A newly created/deleted TOC can change which file is nearest for many
     // directories, so invalidate path decisions and the shared fallback too.
     nearestTocCache.clear();
   };
   const watcher = vscode.workspace.createFileSystemWatcher(tocGlob);
-  watcher.onDidCreate(invalidate);
-  watcher.onDidChange(invalidate);
-  watcher.onDidDelete(invalidate);
+  watcher.onDidCreate(uri => invalidate(uri, true));
+  watcher.onDidChange(uri => invalidate(uri, false));
+  watcher.onDidDelete(uri => invalidate(uri, true));
   context.subscriptions.push(watcher);
 
-  /** Loads, parses, and caches the word Map for `document`'s nearest `amforth.toc`. */
-  async function getWords(document) {
-    const uri = await findNearestTocFile(document);
-    if (!uri) return new Map();
+  /** Loads, parses, and caches one `amforth.toc` file, sharing in-flight reads. */
+  async function loadTocFile(uri) {
     const key = uri.fsPath;
     if (cachedWords.has(key)) return cachedWords.get(key);
     if (!loading.has(key)) {
@@ -586,6 +604,35 @@ function makeForthProvider(context, symbolProvider) {
         .finally(() => loading.delete(key)));
     }
     return loading.get(key);
+  }
+
+  /** Loads, parses, and caches the word Map for `document`'s nearest `amforth.toc`. */
+  async function getWords(document) {
+    const uri = await findNearestTocFile(document);
+    if (!uri) return new Map();
+    return loadTocFile(uri);
+  }
+
+  /** Returns parsed word Maps for all workspace `amforth.toc` files. */
+  async function getAllTocs() {
+    let files = allTocFilesCache;
+    if (!files) {
+      if (!allTocFilesLoading) {
+        const loadVersion = tocListVersion;
+        allTocFilesLoading = vscode.workspace.findFiles(tocGlob, '**/{.git,node_modules}/**')
+          .then(found => {
+            const sorted = found.sort((a, b) => a.fsPath.localeCompare(b.fsPath));
+            if (tocListVersion === loadVersion) allTocFilesCache = sorted;
+            return sorted;
+          })
+          .catch(() => [])
+          .finally(() => {
+            if (tocListVersion === loadVersion) allTocFilesLoading = undefined;
+          });
+      }
+      files = await allTocFilesLoading;
+    }
+    return Promise.all(files.map(async uri => ({ uri, words: await loadTocFile(uri) })));
   }
 
   /**
@@ -655,13 +702,12 @@ function makeForthProvider(context, symbolProvider) {
     return names;
   }
 
-  /** Resolves a Forth word or generated assembler label against a cached reverse index of the TOC. */
-  async function findTocEntry(document, token) {
-    const words = await getWords(document);
+  /** Builds or retrieves a cached reverse index mapping words and generated labels to TOC entries. */
+  function getLookupIndex(words) {
     let index = lookupCache.get(words);
     if (!index) {
-      // Build a reverse index once per parsed TOC. Hover and F12 can then find
-      // either the word or any generated label by direct map lookup.
+      // Build a reverse index once per parsed TOC. Hover, F12, and workspace
+      // search can then find either the word or any generated label directly.
       index = new Map();
       for (const entry of words.values()) {
         for (const name of namesForEntry(entry)) {
@@ -670,7 +716,13 @@ function makeForthProvider(context, symbolProvider) {
       }
       lookupCache.set(words, index);
     }
-    return index.get(token.toLowerCase());
+    return index;
+  }
+
+  /** Resolves a Forth word or generated assembler label against a cached reverse index of the TOC. */
+  async function findTocEntry(document, token) {
+    const words = await getWords(document);
+    return getLookupIndex(words).get(token.toLowerCase());
   }
 
   /** Appends a workspace-relative `Source: path:line` footer to hover markdown when available. */
@@ -766,7 +818,9 @@ function makeForthProvider(context, symbolProvider) {
         if (entry.description) item.documentation = entry.description;
         return item;
       });
-    }
+    },
+    getAllTocs,
+    findNearestTocFile
   };
 }
 
@@ -882,65 +936,128 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
 // =============================================================================
 
 /**
- * Discovers `.macro` definitions from workspace `macros.inc` files matching
- * `architecture` (with file-watcher cache invalidation) and provides hover,
- * completion, semantic token highlighting, and `getMacros()` for signature help.
+ * Parses `.macro` declarations from one `macros.inc` file, capturing each
+ * macro's name, argument list, inline or preceding-line doc comment, and exact
+ * `vscode.Location`.
  */
-function makeMacroProvider(context, architecture) {
-  // Workspace macros power completion, hover, signature help, and semantic
-  // highlighting. Keep architecture-specific files out of the other
-  // architecture's macro set.
+function parseMacrosFile(text, uri) {
+  const entries = [];
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(/^\s*\.macro\s+([A-Za-z_.$][\w.$]*)(.*)$/i);
+    if (!match) continue;
+    const name = match[1];
+    const args = match[2].replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?:\/\/|#|@|;)\s*.*$/, '').trim();
+    let description = lines[i].match(/(?:\/\/|#|@|;)\s*(.*)$/)?.[1]?.trim()
+      || lines[i].match(/\/\*\s*(.*?)\s*\*\//)?.[1]?.trim()
+      || '';
+    if (!description) {
+      for (let j = i - 1; j >= 0 && j >= i - 3; j -= 1) {
+        const comment = lines[j].match(/^\s*(?:\/\/|#|@|;)\s*(.*)$/);
+        if (comment && comment[1].trim()) { description = comment[1].trim(); break; }
+        if (lines[j].trim()) break;
+      }
+    }
+    const macroKeywordIdx = lines[i].search(/\.macro\b/i);
+    const nameCol = lines[i].indexOf(name, macroKeywordIdx + 6);
+    const location = new vscode.Location(
+      uri,
+      new vscode.Range(i, Math.max(0, nameCol), i, Math.max(0, nameCol) + name.length)
+    );
+    entries.push({ name, args, description, source: uri.fsPath, uri, line: i, location });
+  }
+  return entries;
+}
+
+/**
+ * Watches workspace `macros.inc` files once and caches their parsed `.macro`
+ * declarations for sharing across architecture-specific macro providers and
+ * workspace symbol search.
+ */
+function makeMacroStore(context) {
   const glob = '**/macros.inc';
   let cache;
   let pending;
-  const invalidate = () => { cache = undefined; pending = undefined; };
+  let version = 0;
+  const invalidate = () => {
+    cache = undefined;
+    pending = undefined;
+    version += 1;
+  };
   const watcher = vscode.workspace.createFileSystemWatcher(glob);
   watcher.onDidCreate(invalidate);
   watcher.onDidChange(invalidate);
   watcher.onDidDelete(invalidate);
   context.subscriptions.push(watcher);
 
+  async function getAllMacroFiles() {
+    if (cache) return cache;
+    if (!pending) {
+      const loadVersion = version;
+      pending = (async () => {
+        const files = await vscode.workspace.findFiles(glob, '**/{.git,node_modules}/**');
+        const parsed = await Promise.all(
+          files
+            .sort((a, b) => a.fsPath.localeCompare(b.fsPath))
+            .map(async uri => {
+              try {
+                const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+                return { uri, entries: parseMacrosFile(text, uri) };
+              } catch {
+                // A source file may disappear while the workspace is changing.
+                return { uri, entries: [] };
+              }
+            })
+        );
+        if (version === loadVersion) cache = parsed;
+        return parsed;
+      })().finally(() => {
+        if (version === loadVersion) pending = undefined;
+      });
+    }
+    return pending;
+  }
+
+  return {
+    getAllMacroFiles,
+    getVersion: () => version
+  };
+}
+
+/**
+ * Filters cached workspace `macros.inc` declarations for `architecture` and
+ * provides hover, completion, semantic token highlighting, and `getMacros()`
+ * for signature help and document outline.
+ */
+function makeMacroProvider(macroStore, architecture) {
+  // Workspace macros power completion, hover, signature help, and semantic
+  // highlighting. Keep architecture-specific files out of the other
+  // architecture's macro set.
+  let cache;
+  let cacheVersion = -1;
+
   /**
-   * Scans workspace `macros.inc` files for `.macro` definitions belonging to
-   * this architecture, extracting parameter lists and inline or preceding-line
-   * doc comments while preferring architecture-specific overrides over `core/`.
+   * Builds the per-architecture macro Map from the shared `macroStore`,
+   * preferring architecture-specific overrides over `core/macros.inc`.
    */
   async function getMacros() {
-    if (cache) return cache;
-    if (!pending) pending = (async () => {
-      const files = await vscode.workspace.findFiles(glob, '**/{.git,node_modules}/**');
-      const result = new Map();
-      for (const uri of files.sort((a, b) => a.fsPath.localeCompare(b.fsPath))) {
-        const filePath = uri.fsPath.replace(/\\/g, '/').toLowerCase();
-        if ((filePath.includes('/arm/') && architecture !== 'ARM') || (filePath.includes('/rv/') && architecture !== 'RISC-V')) continue;
-        try {
-          const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
-          const lines = text.split(/\r?\n/);
-          for (let i = 0; i < lines.length; i += 1) {
-            const match = lines[i].match(/^\s*\.macro\s+([A-Za-z_.$][\w.$]*)(.*)$/i);
-            if (!match) continue;
-            const name = match[1];
-            const args = match[2].replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?:\/\/|#|@|;)\s*.*$/, '').trim();
-            let description = lines[i].match(/(?:\/\/|#|@|;)\s*(.*)$/)?.[1]?.trim()
-              || lines[i].match(/\/\*\s*(.*?)\s*\*\//)?.[1]?.trim()
-              || '';
-            if (!description) {
-              for (let j = i - 1; j >= 0 && j >= i - 3; j -= 1) {
-                const comment = lines[j].match(/^\s*(?:\/\/|#|@|;)\s*(.*)$/);
-                if (comment && comment[1].trim()) { description = comment[1].trim(); break; }
-                if (lines[j].trim()) break;
-              }
-            }
-            const entry = { name, args, description, source: uri.fsPath };
-            const key = name.toLowerCase();
-            if (!result.has(key) || /\/core\/macros\.inc$/i.test(result.get(key).source)) result.set(key, entry);
-          }
-        } catch { /* A source file may disappear while the workspace is changing. */ }
+    const currentVersion = macroStore.getVersion();
+    if (cache && cacheVersion === currentVersion) return cache;
+    const files = await macroStore.getAllMacroFiles();
+    const result = new Map();
+    for (const { uri, entries } of files) {
+      const filePath = uri.fsPath.replace(/\\/g, '/').toLowerCase();
+      if ((filePath.includes('/arm/') && architecture !== 'ARM') || (filePath.includes('/rv/') && architecture !== 'RISC-V')) continue;
+      for (const entry of entries) {
+        const key = entry.name.toLowerCase();
+        if (!result.has(key) || /\/core\/macros\.inc$/i.test(result.get(key).source)) result.set(key, entry);
       }
+    }
+    if (macroStore.getVersion() === currentVersion) {
       cache = result;
-      return cache;
-    })().catch(error => { pending = undefined; throw error; });
-    return pending;
+      cacheVersion = currentVersion;
+    }
+    return result;
   }
 
   const legend = new vscode.SemanticTokensLegend(['function']);
@@ -2289,6 +2406,244 @@ function makeAssemblyDocumentSymbolProvider(architecture, macroProvider) {
 }
 
 // =============================================================================
+// Workspace Symbol Search (WorkspaceSymbolProvider)
+// =============================================================================
+
+const MAX_WORKSPACE_SYMBOLS = 500;
+
+/**
+ * Scores how well a lowercased candidate string matches a single query term:
+ * `0` for exact, `1` for prefix, `2` for substring, `3` for subsequence, or
+ * `-1` when it does not match.
+ */
+function scoreWorkspaceTerm(targetLower, term) {
+  if (!term) return 0;
+  if (targetLower === term) return 0;
+  if (targetLower.startsWith(term)) return 1;
+  if (targetLower.includes(term)) return 2;
+  let ti = 0;
+  for (let i = 0; i < targetLower.length && ti < term.length; i += 1) {
+    if (targetLower[i] === term[ti]) ti += 1;
+  }
+  return ti === term.length ? 3 : -1;
+}
+
+/**
+ * Matches a symbol name and container description against parsed whitespace-
+ * separated query terms. Single-term queries match `name` directly; multi-term
+ * queries require every term to match either `name` or `containerName` with at
+ * least one term matching `name`.
+ */
+function scoreWorkspaceSymbol(name, containerName, queryTerms) {
+  if (queryTerms.length === 0) return 0;
+  const nameLower = name.toLowerCase();
+  if (queryTerms.length === 1) return scoreWorkspaceTerm(nameLower, queryTerms[0]);
+  const containerLower = containerName.toLowerCase();
+  let matchedName = false;
+  let worstScore = 0;
+  for (const term of queryTerms) {
+    const nameScore = scoreWorkspaceTerm(nameLower, term);
+    if (nameScore >= 0) {
+      matchedName = true;
+      if (nameScore > worstScore) worstScore = nameScore;
+      continue;
+    }
+    const containerScore = scoreWorkspaceTerm(containerLower, term);
+    if (containerScore < 0) return -1;
+    if (containerScore + 1 > worstScore) worstScore = containerScore + 1;
+  }
+  return matchedName ? worstScore : -1;
+}
+
+/** Maps a TOC dictionary entry type (e.g. `CODEWORD`, `CONSTANT`, `VARIABLE`) to a VS Code `SymbolKind`. */
+function symbolKindForTocType(typeUpper) {
+  if (typeUpper === 'DVALUE') return vscode.SymbolKind.Variable;
+  return symbolKindForAssemblyMacro(typeUpper);
+}
+
+/**
+ * Returns the generated assembler symbol aliases associated with a TOC word
+ * (`entry.symbol`, `XT_*`, `PFA_*`, `VE_*`, `_*`), deduplicated and excluding
+ * the Forth word name itself.
+ */
+function associatedSymbolsForTocEntry(entry) {
+  const baseSource = entry.symbol || (/^[A-Za-z_.$][\w.$]*$/.test(entry.word) ? entry.word : '');
+  if (!baseSource) return [];
+  const base = baseSource.replace(/^(?:XT|VE|PFA)_|^_/i, '');
+  const seenNames = new Set([entry.word.toLowerCase()]);
+  const result = [];
+  for (const candidate of [
+    entry.symbol,
+    base ? `XT_${base}` : '',
+    base ? `PFA_${base}` : '',
+    base ? `VE_${base}` : '',
+    base ? `_${base}` : ''
+  ]) {
+    if (!candidate) continue;
+    const lower = candidate.toLowerCase();
+    if (seenNames.has(lower)) continue;
+    seenNames.add(lower);
+    result.push(candidate);
+  }
+  return result;
+}
+
+/**
+ * Creates a VS Code WorkspaceSymbolProvider (`Ctrl+T` / `Cmd+T`) searching
+ * workspace definitions with known source locations: Forth dictionary words
+ * and their associated assembler symbols (`XT_*`, `PFA_*`, `VE_*`, `_*`) from
+ * `amforth.toc` (deduplicated to a single entry per word, preferring the
+ * active editor's nearest TOC) plus `.macro` declarations from `macros.inc`.
+ */
+function makeWorkspaceSymbolProvider(forthProvider, macroStore) {
+  const formatRelativePath = uri => {
+    const includeFolder = (vscode.workspace.workspaceFolders?.length || 0) > 1;
+    return vscode.workspace.asRelativePath(uri, includeFolder);
+  };
+
+  return {
+    async provideWorkspaceSymbols(query, token) {
+      if (token?.isCancellationRequested) return [];
+      const trimmedQuery = (query || '').trim();
+      const queryTerms = trimmedQuery ? trimmedQuery.toLowerCase().split(/\s+/) : [];
+
+      const activeDoc = vscode.window.activeTextEditor?.document;
+      const [tocs, macroFiles, preferredTocUri] = await Promise.all([
+        forthProvider.getAllTocs(),
+        macroStore.getAllMacroFiles(),
+        activeDoc ? forthProvider.findNearestTocFile(activeDoc) : Promise.resolve(undefined)
+      ]);
+      if (token?.isCancellationRequested) return [];
+
+      const preferredTocPath = preferredTocUri?.fsPath;
+      const orderedTocs = preferredTocPath
+        ? [...tocs].sort((a, b) => Number(b.uri.fsPath === preferredTocPath) - Number(a.uri.fsPath === preferredTocPath))
+        : tocs;
+
+      const activePath = activeDoc?.uri.scheme === 'file'
+        ? activeDoc.uri.fsPath.replace(/\\/g, '/').toLowerCase()
+        : '';
+      const activeArchSegment = activePath.includes('/arm/') ? '/arm/' : activePath.includes('/rv/') ? '/rv/' : '';
+
+      // Deduplicate Forth words across multiple board/architecture TOCs so each
+      // word yields a single entry (preferring the active editor's nearest TOC,
+      // and upgrading entries that lacked a source `@ path:line` location).
+      const uniqueWords = new Map();
+      for (const toc of orderedTocs) {
+        if (token?.isCancellationRequested) return [];
+        const isPreferred = toc.uri.fsPath === preferredTocPath;
+        for (const entry of toc.words.values()) {
+          const location = entry.location || entry.tocLocation;
+          if (!location) continue;
+          const key = entry.word.toLowerCase();
+          const existing = uniqueWords.get(key);
+          if (!existing || (!existing.entry.location && entry.location)) {
+            uniqueWords.set(key, { entry, location, isPreferred: existing ? existing.isPreferred : isPreferred });
+          }
+        }
+      }
+
+      const candidates = [];
+
+      // 1. Forth dictionary words (and their associated assembler symbols when
+      //    the query matches an associated symbol rather than the word itself).
+      for (const { entry, location, isPreferred } of uniqueWords.values()) {
+        if (token?.isCancellationRequested) return [];
+        const containerParts = [];
+        if (entry.type) containerParts.push(entry.type);
+        if (entry.signature) containerParts.push(entry.signature);
+        containerParts.push(formatRelativePath(location.uri));
+        const containerName = containerParts.join(' · ');
+
+        const wordScore = scoreWorkspaceSymbol(entry.word, containerName, queryTerms);
+        if (wordScore >= 0) {
+          candidates.push({
+            score: wordScore,
+            sourcePriority: 0,
+            isPreferred,
+            name: entry.word,
+            kind: symbolKindForTocType(entry.type),
+            containerName,
+            location
+          });
+          continue;
+        }
+
+        if (queryTerms.length === 0) continue;
+
+        // Pick at most one best-matching associated symbol (e.g. `PLUS` or `XT_PLUS`)
+        // so each Forth word still produces only a single search result.
+        const assocContainer = [entry.word, ...containerParts].join(' · ');
+        let bestSym;
+        let bestScore = Infinity;
+        for (const symName of associatedSymbolsForTocEntry(entry)) {
+          const symScore = scoreWorkspaceSymbol(symName, assocContainer, queryTerms);
+          if (symScore >= 0 && symScore < bestScore) {
+            bestScore = symScore;
+            bestSym = symName;
+            if (bestScore === 0) break;
+          }
+        }
+        if (bestSym) {
+          candidates.push({
+            score: bestScore,
+            sourcePriority: 2,
+            isPreferred,
+            name: bestSym,
+            kind: symbolKindForTocType(entry.type),
+            containerName: assocContainer,
+            location
+          });
+        }
+      }
+
+      // 2. Assembler macros from workspace `macros.inc` files.
+      const seenMacros = new Set();
+      for (const { uri, entries } of macroFiles) {
+        if (token?.isCancellationRequested) return [];
+        const relPath = formatRelativePath(uri);
+        const macroPathLower = uri.fsPath.replace(/\\/g, '/').toLowerCase();
+        const isPreferred = !!activeArchSegment && macroPathLower.includes(activeArchSegment);
+        for (const entry of entries) {
+          const location = entry.location;
+          if (!location) continue;
+          const dedupKey = `${entry.name.toLowerCase()}\0${location.uri.fsPath}\0${location.range.start.line}`;
+          if (seenMacros.has(dedupKey)) continue;
+          seenMacros.add(dedupKey);
+
+          const rawArgs = (entry.args || '').replace(/^\s*,\s*/, '').trim();
+          const containerName = `${rawArgs ? `.macro ${rawArgs}` : '.macro'} · ${relPath}`;
+
+          const score = scoreWorkspaceSymbol(entry.name, containerName, queryTerms);
+          if (score < 0) continue;
+          candidates.push({
+            score,
+            sourcePriority: 1,
+            isPreferred,
+            name: entry.name,
+            kind: vscode.SymbolKind.Function,
+            containerName,
+            location
+          });
+        }
+      }
+
+      candidates.sort((a, b) =>
+        a.score - b.score
+        || a.sourcePriority - b.sourcePriority
+        || Number(b.isPreferred) - Number(a.isPreferred)
+        || a.name.localeCompare(b.name)
+        || a.containerName.localeCompare(b.containerName)
+      );
+
+      return candidates
+        .slice(0, MAX_WORKSPACE_SYMBOLS)
+        .map(item => new vscode.SymbolInformation(item.name, item.kind, item.containerName, item.location));
+    }
+  };
+}
+
+// =============================================================================
 // Editor Visual Aids: RISC-V Register Inlay Hints & Forth Pass-Through Styling
 // =============================================================================
 
@@ -2391,7 +2746,8 @@ function registerForthPassthroughDecorator(context) {
  * Extension activation entry point: loads architecture tables, installs the
  * Forth pass-through decorator, configures automatic language assignment for
  * Forth and assembler files, and registers all hover, completion, definition,
- * signature help, document symbol, semantic token, and inlay hint providers.
+ * signature help, document symbol, workspace symbol, semantic token, and inlay
+ * hint providers.
  */
 function activate(context) {
   const assemblyData = loadAssemblyData();
@@ -2450,21 +2806,24 @@ function activate(context) {
   );
   vscode.workspace.textDocuments.forEach(assignDefaultAssemblerLanguage);
 
-  // Share workspace-backed symbol and dictionary providers across language
-  // features, then register architecture-specific completion/help layers.
+  // Share workspace-backed symbol, dictionary, and macro providers across
+  // language features, then register architecture-specific completion/help layers.
   const symbolProvider = makeSymbolProvider(context);
   const forthProvider = makeForthProvider(context, symbolProvider);
+  const macroStore = makeMacroStore(context);
   const armCompletions = makeAssemblyCompletionProvider(armData, symbolProvider);
   const rvCompletions = makeAssemblyCompletionProvider(rvData, symbolProvider);
-  const armMacros = makeMacroProvider(context, 'ARM');
-  const rvMacros = makeMacroProvider(context, 'RISC-V');
+  const armMacros = makeMacroProvider(macroStore, 'ARM');
+  const rvMacros = makeMacroProvider(macroStore, 'RISC-V');
   const armSignatureHelp = makeAssemblySignatureHelpProvider(armData, armMacros);
   const rvSignatureHelp = makeAssemblySignatureHelpProvider(rvData, rvMacros);
   const forthDocumentSymbols = makeForthDocumentSymbolProvider();
   const armDocumentSymbols = makeAssemblyDocumentSymbolProvider('ARM', armMacros);
   const rvDocumentSymbols = makeAssemblyDocumentSymbolProvider('RISC-V', rvMacros);
+  const workspaceSymbols = makeWorkspaceSymbolProvider(forthProvider, macroStore);
   const signatureHelpMetadata = { triggerCharacters: [' ', '\t', ','], retriggerCharacters: [' ', '\t', ','] };
   context.subscriptions.push(
+    vscode.languages.registerWorkspaceSymbolProvider(workspaceSymbols),
     vscode.languages.registerDocumentSymbolProvider('amforth-forth', forthDocumentSymbols),
     vscode.languages.registerDocumentSymbolProvider('amforth-arm-asm', armDocumentSymbols),
     vscode.languages.registerDocumentSymbolProvider('amforth-rv-asm', rvDocumentSymbols),
