@@ -2,11 +2,20 @@ const fs = require('fs');
 const path = require('path');
 const vscode = require('vscode');
 
+// =============================================================================
+// Architecture Reference Data & Instruction Resolution
+// =============================================================================
 // Architecture instruction, register, CSR, condition, operand, and directive
 // tables are loaded at runtime from data/*.txt (authoritative sources:
 // doc/arm-cortex-m-refcard.html and doc/rv32im-refcard.html) and feed hover,
 // completion, and signature help providers; grammar-based syntax highlighting
 // lives separately under syntaxes/.
+
+/**
+ * Reads an INI-style `[section]` data file from `data/*.txt`, ignoring blank
+ * lines and `#` comments, and splits each row on `||` into trimmed columns
+ * grouped by lowercased section name.
+ */
 function parseSectionFile(filePath) {
   const sections = {};
   let current = null;
@@ -26,6 +35,12 @@ function parseSectionFile(filePath) {
   return sections;
 }
 
+/**
+ * Expands a compact mnemonic template from a reference table (such as `{S}`,
+ * DSP `<p>` prefixes, `{B|T}` choices, optional suffixes, and special ARM
+ * forms like `IT`, `B<c>`, `VCVT`, and `.f32` VFP forms) into all concrete
+ * lowercase lookup keys and whether the instruction accepts an `S` flag suffix.
+ */
 function expandMnemonicPattern(head, dspPrefixes) {
   let supportsS = false;
   let pattern = head;
@@ -33,10 +48,12 @@ function expandMnemonicPattern(head, dspPrefixes) {
     supportsS = true;
     pattern = pattern.replace(/\{S\}/g, '');
   }
+  // Special-case ARM mnemonics whose suffix grammar is handled dynamically in resolveInstruction.
   if (/^IT\{/i.test(pattern)) return { keys: ['it'], supportsS: false };
   if (/^B<c>$/i.test(pattern)) return { keys: ['b<c>'], supportsS: false };
   if (/^VCVT\{R\}\./i.test(pattern)) return { keys: ['vcvt', 'vcvtr'], supportsS: false };
 
+  // Combinatorially expand DSP `<p>` prefixes, `{A|B}` alternations, and optional `{X}` suffixes.
   let variants = [pattern];
   if (pattern.includes('<p>')) {
     variants = variants.flatMap(v => dspPrefixes.map(prefix => v.replace('<p>', prefix.toUpperCase())));
@@ -51,6 +68,7 @@ function expandMnemonicPattern(head, dspPrefixes) {
     });
   }
 
+  // Normalize keys to lowercase and also index `.f32` VFP forms by their bare root.
   const keys = new Set();
   for (const variant of variants) {
     const lower = variant.toLowerCase();
@@ -61,6 +79,11 @@ function expandMnemonicPattern(head, dspPrefixes) {
   return { keys: [...keys], supportsS };
 }
 
+/**
+ * Builds a lowercase hover lookup map covering both AmForth logical register
+ * aliases (e.g. `TOS`, `DSP`) and the underlying native register names they
+ * map to (e.g. `r0`, `s3`), along with each register's VM role description.
+ */
 function makeForthRegisterHoverMap(forthRegisters, forthRegisterRoles) {
   const hovers = {};
   for (const [name, native] of Object.entries(forthRegisters)) {
@@ -75,6 +98,12 @@ function makeForthRegisterHoverMap(forthRegisters, forthRegisterRoles) {
   return hovers;
 }
 
+/**
+ * Loads one architecture's reference table (`arm.txt` or `riscv.txt`), merges
+ * shared Forth register roles and directives from `common`, and builds the
+ * instruction index, completion list, register/CSR maps, operand docs, and
+ * (for ARM) precompiled condition/suffix regexes.
+ */
 function loadArchitectureData(architecture, filename, common) {
   const sections = parseSectionFile(path.join(__dirname, 'data', filename));
   const summary = (sections.meta || []).find(([k]) => k === 'summary')?.[1] || '';
@@ -83,6 +112,8 @@ function loadArchitectureData(architecture, filename, common) {
   const conditions = new Map((sections.conditions || []).map(([code, meaning]) => [code.toLowerCase(), { code: code.toLowerCase(), meaning }]));
   const aliases = new Map((sections.aliases || []).map(([alias, target]) => [alias.toLowerCase(), target.toLowerCase()]));
 
+  // Parse instruction rows into syntax forms, index each expanded mnemonic key,
+  // and collect concrete names for mnemonic autocompletion.
   const instructions = new Map();
   const completionNames = new Set();
   for (const row of sections.instructions || []) {
@@ -109,6 +140,7 @@ function loadArchitectureData(architecture, filename, common) {
     }
   }
   for (const alias of aliases.keys()) completionNames.add(alias);
+  // Add ARM conditional branches (`beq`, `bne`, ...) and `it[t|e]{1,3}` block variants to completions.
   if (architecture === 'ARM') {
     for (const code of conditions.keys()) completionNames.add(`b${code}`);
     for (const length of [1, 2, 3]) {
@@ -119,6 +151,7 @@ function loadArchitectureData(architecture, filename, common) {
     }
   }
 
+  // Assemble register, special-register, CSR, directive, and operand metadata tables.
   const forthRegisters = Object.fromEntries(sections['forth-registers'] || []);
   const forthRegisterHovers = makeForthRegisterHoverMap(forthRegisters, common.forthRegisterRoles);
 
@@ -139,6 +172,7 @@ function loadArchitectureData(architecture, filename, common) {
 
   const operands = new Map((sections.operands || []).map(([token, desc]) => [token, desc]));
 
+  // Precompile ARM condition-code and flag-suffix regexes for fast instruction lookup.
   const condPattern = [...conditions.keys()].join('|');
   const armRegexes = condPattern ? {
     branchCond: new RegExp(`^b(${condPattern})$`),
@@ -166,6 +200,10 @@ function loadArchitectureData(architecture, filename, common) {
   };
 }
 
+/**
+ * Loads shared definitions from `data/common.txt` and builds the runtime
+ * architecture data bundles for both ARM and RISC-V.
+ */
 function loadAssemblyData() {
   const commonSections = parseSectionFile(path.join(__dirname, 'data', 'common.txt'));
   const common = {
@@ -178,6 +216,12 @@ function loadAssemblyData() {
   };
 }
 
+/**
+ * Resolves a typed assembly mnemonic token to its instruction table entry and,
+ * for conditional ARM forms, the matched condition code metadata.
+ * Handles direct names, aliases, ARM `.w`/`.n` width qualifiers, `b<c>`,
+ * `it[te]{1,3}`, `vcvt[r].*`, VFP conditional suffixes, and `S` flag suffixes.
+ */
 function resolveInstruction(archData, rawToken) {
   const lower = rawToken.toLowerCase();
   const lookup = key => {
@@ -187,15 +231,19 @@ function resolveInstruction(archData, rawToken) {
     return aliasTarget ? archData.instructions.get(aliasTarget) : undefined;
   };
 
+  // RISC-V mnemonics do not use dynamic condition/width suffixes.
   if (archData.architecture !== 'ARM') {
     const entry = lookup(lower);
     return entry ? { entry } : undefined;
   }
 
+  // Strip optional Thumb-2 `.w`/`.n` width qualifiers and try an exact match first.
   const clean = lower.replace(/\.(?:w|n)$/, '');
   const exact = lookup(clean);
   if (exact) return { entry: exact };
 
+  // Fall back to ARM dynamic forms: conditional branch, IT block, VCVT type suffixes,
+  // conditional VFP instructions, general `<op><cond>`, and `<op>s[<cond>]`.
   const rx = archData.armRegexes;
   if (rx) {
     const branch = clean.match(rx.branchCond);
@@ -235,6 +283,15 @@ function resolveInstruction(archData, rawToken) {
   return undefined;
 }
 
+// =============================================================================
+// Assembly Hover Provider
+// =============================================================================
+
+/**
+ * Creates a VS Code HoverProvider for ARM or RISC-V assembly that displays
+ * reference documentation for directives, Forth register aliases/mappings,
+ * special registers, RISC-V CSRs, and instructions.
+ */
 function makeProvider(archData) {
   const { architecture, directives, forthRegisterHovers, specialRegisters, csrs, summary } = archData;
   const metaLabel = architecture === 'ARM' ? 'Flags' : 'Format';
@@ -246,6 +303,8 @@ function makeProvider(archData) {
       const range = document.getWordRangeAtPosition(position, /\.?[A-Za-z0-9_][A-Za-z0-9_.]*/);
       if (!range) return;
       const rawToken = document.getText(range).toLowerCase();
+
+      // Check non-instruction tables first (directives, Forth registers, special registers, CSRs).
       const directive = directives[rawToken];
       if (directive) {
         const [format, description] = directive;
@@ -283,6 +342,8 @@ function makeProvider(archData) {
         return new vscode.Hover(markdown, range);
       }
 
+      // Otherwise resolve as an instruction and render either a compact single-form
+      // summary or a bulleted list of all matching instruction forms.
       const resolved = resolveInstruction(archData, rawToken);
       if (!resolved) return;
       const { entry, condition } = resolved;
@@ -316,12 +377,24 @@ function makeProvider(archData) {
   };
 }
 
+// =============================================================================
+// Workspace Artifacts: Forth Dictionary (amforth.toc) & Symbol Table (amforth.sym)
+// =============================================================================
+
+/**
+ * Parses a generated `amforth.toc` dictionary listing into a Map keyed by
+ * lowercased Forth word name. Each entry captures the word, assembler symbol,
+ * definition type, resolved source `Location`, stack-effect signature, and
+ * description; duplicate word entries retain the most complete documentation.
+ */
 function parseForthToc(contents, tocUri) {
   const words = new Map();
   for (const originalLine of contents.split(/\r?\n/)) {
     const definition = originalLine.match(/^\s*[A-Za-z_]+\s+"([^"]+)"/);
     if (!definition) continue;
 
+    // Extract optional trailing `@ path:line[:column]` source location and resolve it
+    // against the workspace folder so F12 navigation opens the original source file.
     let line = originalLine;
     const sourceMarker = line.lastIndexOf(' @ ');
     let location;
@@ -346,6 +419,8 @@ function parseForthToc(contents, tocUri) {
       }
     }
 
+    // Parse inline `/* ... */` or `# ...` comments into an optional leading `( ... )`
+    // stack-effect signature plus trailing prose description, then deduplicate by completeness.
     const blockComment = line.match(/\/\*\s*(.*?)\s*\*\//);
     const hashComment = blockComment ? undefined : line.match(/\s#\s*(.*)$/);
     const comment = blockComment ? blockComment[1].trim() : hashComment ? hashComment[1].trim() : '';
@@ -365,6 +440,11 @@ function parseForthToc(contents, tocUri) {
   return words;
 }
 
+/**
+ * Parses GNU `objdump --syms` output from `build/amforth.sym` into a Map keyed
+ * by lowercased symbol name (excluding section symbols starting with `.`),
+ * storing address, flags, section, and size for each symbol.
+ */
 function parseAmforthSymbols(contents) {
   const symbols = new Map();
   for (const line of contents.split(/\r?\n/)) {
@@ -379,6 +459,11 @@ function parseAmforthSymbols(contents) {
   return symbols;
 }
 
+/**
+ * Creates a cached, file-watcher-backed provider for generated `build/amforth.sym`
+ * symbol tables. Exposes `provideHover` for assembly symbol metadata and
+ * `getSymbols(document)` for sharing with completion and Forth providers.
+ */
 function makeSymbolProvider(context) {
   // Resolve generated symbols relative to each source file, so nested firmware
   // trees can use their nearest build/amforth.sym independently.
@@ -396,6 +481,7 @@ function makeSymbolProvider(context) {
   watcher.onDidDelete(invalidate);
   context.subscriptions.push(watcher);
 
+  /** Walks upward from `document`'s directory to find the nearest `build/amforth.sym`. */
   async function findNearestSymbolsFile(document) {
     if (!document.uri || document.uri.scheme !== 'file') return undefined;
     let directory = path.dirname(document.uri.fsPath);
@@ -411,6 +497,7 @@ function makeSymbolProvider(context) {
     }
   }
 
+  /** Returns the parsed symbol Map for `document`'s nearest symbol file, sharing in-flight reads. */
   async function getSymbols(document) {
     const uri = await findNearestSymbolsFile(document);
     if (!uri) return new Map();
@@ -445,6 +532,12 @@ function makeSymbolProvider(context) {
   };
 }
 
+/**
+ * Creates a cached, file-watcher-backed provider powered by workspace
+ * `amforth.toc` dictionary files. Supplies go-to-definition (F12), hover, and
+ * completion for Forth words, generated assembly labels (`XT_*`, `VE_*`,
+ * `PFA_*`), and transpiler `symbol <name>` references.
+ */
 function makeForthProvider(context, symbolProvider) {
   // Prefer the nearest generated TOC so board-specific files use their own
   // dictionary. If a shared source has no ancestor build directory, fall back
@@ -476,6 +569,7 @@ function makeForthProvider(context, symbolProvider) {
   watcher.onDidDelete(invalidate);
   context.subscriptions.push(watcher);
 
+  /** Loads, parses, and caches the word Map for `document`'s nearest `amforth.toc`. */
   async function getWords(document) {
     const uri = await findNearestTocFile(document);
     if (!uri) return new Map();
@@ -494,6 +588,11 @@ function makeForthProvider(context, symbolProvider) {
     return loading.get(key);
   }
 
+  /**
+   * Finds the most relevant `amforth.toc` for `document` by walking upward to
+   * the workspace root for `build/amforth.toc` or `amforth.toc`, falling back
+   * to a workspace-wide search for shared sources outside any build tree.
+   */
   async function findNearestTocFile(document) {
     if (!document.uri || document.uri.scheme !== 'file') return undefined;
     const startDirectory = path.dirname(document.uri.fsPath);
@@ -543,6 +642,7 @@ function makeForthProvider(context, symbolProvider) {
     return fallbackUri || undefined;
   }
 
+  /** Expands a TOC entry into its word, base symbol, and generated `XT_`/`VE_`/`PFA_`/`_` label aliases. */
   function namesForEntry(entry) {
     const names = [entry.word, entry.symbol].filter(Boolean);
     // TOCs record the base symbol (for example PLUS), while source files refer
@@ -555,6 +655,7 @@ function makeForthProvider(context, symbolProvider) {
     return names;
   }
 
+  /** Resolves a Forth word or generated assembler label against a cached reverse index of the TOC. */
   async function findTocEntry(document, token) {
     const words = await getWords(document);
     let index = lookupCache.get(words);
@@ -572,6 +673,7 @@ function makeForthProvider(context, symbolProvider) {
     return index.get(token.toLowerCase());
   }
 
+  /** Appends a workspace-relative `Source: path:line` footer to hover markdown when available. */
   function appendTocLocation(markdown, entry) {
     if (!entry?.location) return;
     const { uri, range } = entry.location;
@@ -592,6 +694,7 @@ function makeForthProvider(context, symbolProvider) {
     async provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
       if (!range) return;
+      // After Forth's `symbol` transpiler keyword, resolve the token against amforth.sym first.
       const beforeToken = document.lineAt(range.start.line).text.slice(0, range.start.character);
       if (/(?:^|\s)symbol\s+$/i.test(beforeToken)) {
         const entry = (await symbolProvider.getSymbols(document)).get(document.getText(range).toLowerCase());
@@ -605,6 +708,7 @@ function makeForthProvider(context, symbolProvider) {
           return new vscode.Hover(markdown, range);
         }
       }
+      // Otherwise look up the token as a Forth word or generated dictionary label in amforth.toc.
       const token = document.getText(range);
       const entry = await findTocEntry(document, token) || (await getWords(document)).get(token.toLowerCase());
       if (!entry) return;
@@ -619,6 +723,7 @@ function makeForthProvider(context, symbolProvider) {
     async provideCompletionItems(document, position) {
       const line = document.lineAt(position.line).text;
       const beforeCursor = line.slice(0, position.character);
+      // Offer assembler symbols immediately after Forth's `symbol` transpiler directive.
       const symbolContext = beforeCursor.match(/(?:^|\s)symbol\s+([A-Za-z_.$][\w.$]*)?$/i);
       if (symbolContext) {
         const prefix = symbolContext[1] || '';
@@ -641,6 +746,7 @@ function makeForthProvider(context, symbolProvider) {
             return item;
           });
       }
+      // Otherwise offer Forth dictionary words, mapping TOC definition types to VS Code item kinds.
       const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
       const prefix = range
         ? document.getText(new vscode.Range(range.start, position)).toLowerCase()
@@ -664,6 +770,16 @@ function makeForthProvider(context, symbolProvider) {
   };
 }
 
+// =============================================================================
+// Assembly Completion Provider
+// =============================================================================
+
+/**
+ * Creates a context-aware CompletionItemProvider for ARM or RISC-V assembly.
+ * Suggests instructions and directives at the mnemonic position, and switches
+ * to local labels + symbols (for branch targets) or registers + symbols once
+ * operands begin.
+ */
 function makeAssemblyCompletionProvider(archData, symbolProvider) {
   // The mnemonic position offers instructions/directives. Once operands begin,
   // offer registers or branch labels/symbols based on the mnemonic and commas.
@@ -675,6 +791,8 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
 
   return {
     async provideCompletionItems(document, position) {
+      // Analyze the current line prefix to skip comments and determine whether the
+      // cursor is in the leading mnemonic position or inside the operand list.
       const line = document.lineAt(position.line).text;
       const beforeCursor = line.slice(0, position.character);
       if (/^\s*(?:#|\/\/|@|;)/.test(beforeCursor)) return [];
@@ -713,6 +831,8 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
         items.push(item);
       };
 
+      // Operand position: determine whether this operand expects a branch label
+      // (based on mnemonic and comma count) or a general register/symbol operand.
       if (hasOperandArea) {
         const commaCount = (trimmed.match(/,/g) || []).length;
         const isBranchTarget = branchOps.has(mnemonic) && (
@@ -738,6 +858,7 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
         return items;
       }
 
+      // Mnemonic position: suggest all expanded instructions and assembler directives.
       for (const name of completionNames) {
         const resolved = resolveInstruction(archData, name);
         const primary = resolved?.entry.forms[0];
@@ -756,6 +877,15 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
   };
 }
 
+// =============================================================================
+// Workspace Assembler Macro Provider
+// =============================================================================
+
+/**
+ * Discovers `.macro` definitions from workspace `macros.inc` files matching
+ * `architecture` (with file-watcher cache invalidation) and provides hover,
+ * completion, semantic token highlighting, and `getMacros()` for signature help.
+ */
 function makeMacroProvider(context, architecture) {
   // Workspace macros power completion, hover, signature help, and semantic
   // highlighting. Keep architecture-specific files out of the other
@@ -770,6 +900,11 @@ function makeMacroProvider(context, architecture) {
   watcher.onDidDelete(invalidate);
   context.subscriptions.push(watcher);
 
+  /**
+   * Scans workspace `macros.inc` files for `.macro` definitions belonging to
+   * this architecture, extracting parameter lists and inline or preceding-line
+   * doc comments while preferring architecture-specific overrides over `core/`.
+   */
   async function getMacros() {
     if (cache) return cache;
     if (!pending) pending = (async () => {
@@ -809,6 +944,7 @@ function makeMacroProvider(context, architecture) {
   }
 
   const legend = new vscode.SemanticTokensLegend(['function']);
+  /** Masks comments and literals in `range`, then emits `function` semantic tokens for known macro names. */
   function tokens(document, range) {
     return getMacros().then(macros => {
       const builder = new vscode.SemanticTokensBuilder(legend);
@@ -859,6 +995,16 @@ function makeMacroProvider(context, architecture) {
   };
 }
 
+// =============================================================================
+// Assembly Signature Help
+// =============================================================================
+
+/**
+ * Converts an assembler directive's format string (e.g. `.section name, flags`)
+ * into a `SignatureInformation` with parameter highlight ranges and a `variadic`
+ * flag for `...` parameters, handling comma-separated lists, `.macro`, and
+ * single-argument directives.
+ */
 function buildDirectiveSignature(format, description) {
   const headMatch = format.match(/^(\S+)(\s+)([\s\S]+)$/);
   if (!headMatch) {
@@ -869,6 +1015,8 @@ function buildDirectiveSignature(format, description) {
   const parameters = [];
   let variadic = false;
 
+  // Split parameter highlights on commas when present; otherwise special-case `.macro`
+  // (name followed by args) or treat the entire operand body as one parameter.
   if (body.includes(',')) {
     let partStart = 0;
     for (let i = 0; i <= body.length; i += 1) {
@@ -907,6 +1055,12 @@ function buildDirectiveSignature(format, description) {
   return { signature, variadic };
 }
 
+/**
+ * Splits a GNU Assembler `.macro` parameter list into `[start, end]` character
+ * ranges while respecting quoted strings and nested `()`, `[]`, and `{}`.
+ * Supports both comma-separated lists and GAS whitespace-separated parameters
+ * (merging `=` default values with their parameter name).
+ */
 function parseMacroParameterRanges(rawArgs) {
   const ranges = [];
   let inDoubleQuote = false;
@@ -916,6 +1070,7 @@ function parseMacroParameterRanges(rawArgs) {
   let braceDepth = 0;
   const topLevelCommas = [];
 
+  // First pass: locate commas outside quotes and nested delimiters.
   for (let i = 0; i < rawArgs.length; i += 1) {
     const ch = rawArgs[i];
     if (inDoubleQuote) {
@@ -942,6 +1097,7 @@ function parseMacroParameterRanges(rawArgs) {
   }
 
   if (topLevelCommas.length > 0) {
+    // Trim each comma-delimited parameter slice into a [start, end] range.
     let start = 0;
     for (const commaIndex of [...topLevelCommas, rawArgs.length]) {
       let s = start;
@@ -953,6 +1109,7 @@ function parseMacroParameterRanges(rawArgs) {
     }
   } else {
     // GAS also allows whitespace-separated macro parameters (for example `a b = 0`).
+    // Tokenize on top-level whitespace, then merge `=` default-value tokens with the prior parameter.
     const tokens = [];
     inDoubleQuote = false;
     inSingleQuote = false;
@@ -1002,6 +1159,10 @@ function parseMacroParameterRanges(rawArgs) {
   return ranges;
 }
 
+/**
+ * Builds a VS Code `SignatureInformation` and `variadic` flag (true when the
+ * final parameter uses GAS `:vararg`) for a workspace `.macro` entry.
+ */
 function buildMacroSignature(entry) {
   const rawArgs = (entry.args || '').replace(/^\s*,\s*/, '').trim();
   const label = rawArgs ? `${entry.name} ${rawArgs}` : entry.name;
@@ -1029,6 +1190,12 @@ function buildMacroSignature(entry) {
   return { signature, variadic };
 }
 
+/**
+ * Splits an instruction's operand syntax template on top-level commas (outside
+ * `[...]` and `(...)`) and strips unmatched optional-syntax braces (`{Rd,}`)
+ * while keeping matched braces (`Rn{!}`), returning `[start, end]` offsets
+ * shifted by `baseOffset` into the full signature label.
+ */
 function parseSyntaxParameterRanges(operandsStr, baseOffset) {
   if (!operandsStr) return [];
   const ranges = [];
@@ -1073,6 +1240,11 @@ function parseSyntaxParameterRanges(operandsStr, baseOffset) {
   return ranges;
 }
 
+/**
+ * Looks up documentation for an operand placeholder from the architecture's
+ * `[operands]` map, with heuristic fallbacks for ARM bracketed addressing
+ * expressions and `#0.0`.
+ */
 function lookupOperandDoc(operandsMap, paramText) {
   const direct = operandsMap.get(paramText);
   if (direct) return direct;
@@ -1087,6 +1259,11 @@ function lookupOperandDoc(operandsMap, paramText) {
   return undefined;
 }
 
+/**
+ * Builds one `SignatureInformation` per syntax form of a resolved instruction,
+ * attaching operation descriptions, ARM condition notes, and per-parameter
+ * operand documentation.
+ */
 function buildInstructionSignatures(entry, rawToken, archData, condition) {
   const typedUpper = rawToken.toUpperCase();
   const hasDot = rawToken.includes('.');
@@ -1112,6 +1289,11 @@ function buildInstructionSignatures(entry, rawToken, archData, condition) {
   });
 }
 
+/**
+ * Scans document text preceding `lineNumber` while tracking string literals
+ * and architecture-specific line comments to determine whether `lineNumber`
+ * begins inside an unclosed C-style block comment.
+ */
 function isInsidePrecedingBlockComment(document, lineNumber, architecture) {
   if (lineNumber <= 0) return false;
   const textBefore = document.getText(new vscode.Range(new vscode.Position(0, 0), new vscode.Position(lineNumber, 0)));
@@ -1156,6 +1338,12 @@ function isInsidePrecedingBlockComment(document, lineNumber, architecture) {
   return inBlock;
 }
 
+/**
+ * Extracts the active assembly call context at `position` for signature help.
+ * Returns `undefined` when inside a comment or before operands start; otherwise
+ * strips leading labels and returns the head token, operand prefix, top-level
+ * comma count (active parameter index), and text of the current operand.
+ */
 function parseAssemblyCallContext(document, position, architecture) {
   let inBlock = isInsidePrecedingBlockComment(document, position.line, architecture);
   const rawPrefix = document.lineAt(position.line).text.slice(0, position.character);
@@ -1219,6 +1407,8 @@ function parseAssemblyCallContext(document, position, architecture) {
   const operandsPrefix = headMatch[3];
   const allowAtInOperands = tokenLower === '.type' || tokenLower === '.section';
 
+  // Walk the operand text before the cursor to abort on line comments and count
+  // top-level commas outside quotes and nested `()`, `[]`, and `{}`.
   let commaCount = 0;
   let lastCommaIndex = -1;
   inDoubleQuote = false;
@@ -1261,6 +1451,12 @@ function parseAssemblyCallContext(document, position, architecture) {
   return { token, tokenLower, operandsPrefix, commaCount, currentOperand };
 }
 
+/**
+ * Selects the best matching signature index for multi-form instructions by
+ * matching operand syntax cues (`=`, `#`, `[`), preserving the user's previous
+ * selection on retriggers when still valid, or picking the first overload with
+ * enough parameters.
+ */
 function selectActiveSignature(signatures, activeParameter, currentOperand, context) {
   const paramStartsWith = (sig, prefix) => {
     const param = sig.parameters[activeParameter];
@@ -1289,6 +1485,12 @@ function selectActiveSignature(signatures, activeParameter, currentOperand, cont
   return fitting >= 0 ? fitting : 0;
 }
 
+/**
+ * Creates a VS Code SignatureHelpProvider for ARM or RISC-V assembly.
+ * Precomputes directive signatures and resolves directives, workspace macros,
+ * and instructions in priority order, clamping the active parameter for
+ * variadic signatures.
+ */
 function makeAssemblySignatureHelpProvider(archData, macroProvider) {
   const { architecture, directives } = archData;
   const directiveSignatures = new Map();
@@ -1305,6 +1507,7 @@ function makeAssemblySignatureHelpProvider(archData, macroProvider) {
       let variadic = false;
       let activeParameter = callCtx.commaCount;
 
+      // Resolve in order: assembler directives, workspace macros, then CPU instructions.
       const directiveEntry = directiveSignatures.get(callCtx.tokenLower);
       if (directiveEntry) {
         signatures = [directiveEntry.signature];
@@ -1342,6 +1545,15 @@ function makeAssemblySignatureHelpProvider(archData, macroProvider) {
   };
 }
 
+// =============================================================================
+// Editor Visual Aids: RISC-V Register Inlay Hints & Forth Pass-Through Styling
+// =============================================================================
+
+/**
+ * Creates a VS Code InlayHintsProvider for RISC-V assembly that annotates
+ * native registers assigned to AmForth VM roles (e.g. `s3` -> `/TOS`) with
+ * inline `/ALIAS` hints and tooltips, skipping comments and string literals.
+ */
 function makeRvForthRegisterInlayProvider(rvData) {
   // Native RISC-V registers also used by the Forth engine are annotated with
   // their Forth aliases; mask comments and literals before searching the text.
@@ -1378,6 +1590,12 @@ function makeRvForthRegisterInlayProvider(rvData) {
   };
 }
 
+/**
+ * Registers a text-editor decorator for `amforth-forth` files that applies the
+ * `amforth32.passthroughForeground` theme color to `{ ... }` and `{{ ... }}`
+ * assembler pass-through blocks while skipping comments, strings, and `char`
+ * literals, keeping all visible editors updated as documents open or change.
+ */
 function registerForthPassthroughDecorator(context) {
   // Style Forth { ... } and {{ ... }} pass-through contents in a uniform
   // subdued color distinct from regular comments.
@@ -1422,14 +1640,27 @@ function registerForthPassthroughDecorator(context) {
   return { updateDocument };
 }
 
+// =============================================================================
+// Extension Lifecycle & Feature Registration
+// =============================================================================
+
+/**
+ * Extension activation entry point: loads architecture tables, installs the
+ * Forth pass-through decorator, configures automatic language assignment for
+ * Forth and assembler files, and registers all hover, completion, definition,
+ * signature help, semantic token, and inlay hint providers.
+ */
 function activate(context) {
   const assemblyData = loadAssemblyData();
   const armData = assemblyData.ARM;
   const rvData = assemblyData['RISC-V'];
 
   const passthroughDecorator = registerForthPassthroughDecorator(context);
+
   // File associations are configurable because many assembler files use generic
-  // extensions. arm/ and rv/ path segments take precedence over the fallback.
+  // extensions. Map configured Forth extensions to `amforth-forth`, and map
+  // configured assembler extensions to ARM or RISC-V based on the nearest
+  // `arm/` or `rv/` path segment (taking precedence over the fallback setting).
   const assignDefaultAssemblerLanguage = document => {
     if (document.uri.scheme !== 'file') return;
     const filename = document.uri.fsPath;
