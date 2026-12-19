@@ -157,6 +157,11 @@ function loadArchitectureData(architecture, filename, common) {
 
   const specialRegisters = new Map((sections['special-registers'] || []).map(([name, desc]) => [name.toLowerCase(), { name, description: desc }]));
   const csrs = new Map((sections.csrs || []).map(([name, address, desc]) => [name.toLowerCase(), { name, address, description: desc }]));
+  const csrsByAddress = new Map();
+  for (const csr of csrs.values()) {
+    const parsed = parseInt(csr.address, 16);
+    if (!Number.isNaN(parsed) && !csrsByAddress.has(parsed)) csrsByAddress.set(parsed, csr);
+  }
 
   const registers = [
     ...(sections.registers || []).map(([name, desc]) => [name, desc]),
@@ -193,6 +198,7 @@ function loadArchitectureData(architecture, filename, common) {
     forthRegisterRoles: common.forthRegisterRoles,
     specialRegisters,
     csrs,
+    csrsByAddress,
     registers,
     directives,
     operands,
@@ -293,11 +299,13 @@ function resolveInstruction(archData, rawToken) {
  * special registers, RISC-V CSRs, and instructions.
  */
 function makeProvider(archData) {
-  const { architecture, directives, forthRegisterHovers, specialRegisters, csrs, summary } = archData;
+  const { architecture, directives, forthRegisterHovers, specialRegisters, csrs, csrsByAddress, conditions, summary } = archData;
   const metaLabel = architecture === 'ARM' ? 'Flags' : 'Format';
+  const rvCsrOps = new Set(['csrr', 'csrw', 'csrs', 'csrc', 'csrrw', 'csrrs', 'csrrc', 'csrrwi', 'csrrsi', 'csrrci', 'csr']);
   // Assembly hover resolution is ordered: directives, Forth register aliases,
-  // special registers / CSRs, then architecture instructions (including ARM
-  // suffix variants).
+  // special registers / CSRs (by name or numeric address on CSR lines), ARM IT
+  // condition operands, then architecture instructions (including ARM suffix
+  // variants and IT-block condition details).
   return {
     provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /\.?[A-Za-z0-9_][A-Za-z0-9_.]*/);
@@ -342,6 +350,40 @@ function makeProvider(archData) {
         return new vscode.Hover(markdown, range);
       }
 
+      const lineText = document.lineAt(position.line).text;
+
+      // RISC-V numeric CSR address on CSR instruction or `CSR <addr>, <name>` lines (e.g. `csrr a0, 0x300`).
+      if (architecture === 'RISC-V' && csrsByAddress && /^(?:0x[0-9a-f]+|\d+)$/i.test(rawToken)) {
+        let head = lineText.slice(0, range.start.character).trimStart();
+        let lbl;
+        while ((lbl = head.match(/^(?:[A-Za-z_.$][\w.$]*|\d+):[ \t]*/))) head = head.slice(lbl[0].length);
+        const opMatch = head.match(/^([A-Za-z_][A-Za-z0-9_]*)\s/);
+        if (opMatch && rvCsrOps.has(opMatch[1].toLowerCase())) {
+          const addrNum = rawToken.startsWith('0x') ? parseInt(rawToken.slice(2), 16) : parseInt(rawToken, 10);
+          const csrByAddr = csrsByAddress.get(addrNum);
+          if (csrByAddr) {
+            const markdown = new vscode.MarkdownString();
+            markdown.appendMarkdown(`**${csrByAddr.name}** (\`${csrByAddr.address}\`) · RISC-V CSR\n\n${csrByAddr.description}`);
+            markdown.isTrusted = false;
+            return new vscode.Hover(markdown, range);
+          }
+        }
+      }
+
+      // ARM condition-code operand immediately after an `IT[TE]{0,3}` instruction (e.g. `itte hi`).
+      if (architecture === 'ARM' && conditions.has(rawToken)) {
+        let before = lineText.slice(0, range.start.character).trimStart();
+        let lbl;
+        while ((lbl = before.match(/^(?:[A-Za-z_.$][\w.$]*|\d+):[ \t]*/))) before = before.slice(lbl[0].length);
+        if (/^it[te]{0,3}[ \t]+$/i.test(before)) {
+          const cond = conditions.get(rawToken);
+          const markdown = new vscode.MarkdownString();
+          markdown.appendMarkdown(`**Condition \`${cond.code.toUpperCase()}\`** · ARM condition code\n\n${cond.meaning}`);
+          markdown.isTrusted = false;
+          return new vscode.Hover(markdown, range);
+        }
+      }
+
       // Otherwise resolve as an instruction and render either a compact single-form
       // summary or a bulleted list of all matching instruction forms.
       const resolved = resolveInstruction(archData, rawToken);
@@ -351,6 +393,17 @@ function makeProvider(archData) {
       md.appendMarkdown(`**${entry.forms[0].desc}**  \n\`${rawToken.toUpperCase()}\` · ${architecture}`);
       if (condition) {
         md.appendMarkdown(`\n\n**Condition \`${condition.code.toUpperCase()}\`**: ${condition.meaning}`);
+      } else if (architecture === 'ARM' && /^it[te]{0,3}$/.test(rawToken)) {
+        const afterIt = lineText.slice(range.end.character).match(/^[ \t]+([A-Za-z]{2})\b/);
+        const itCond = afterIt ? conditions.get(afterIt[1].toLowerCase()) : undefined;
+        const condName = itCond ? itCond.code.toUpperCase() : '<cond>';
+        const steps = ['t', ...rawToken.slice(2).split('')].map((slot, idx) =>
+          `${idx + 1}: ${slot === 't' ? `Then (\`${condName}\`)` : `Else (\`!${condName}\`)`}`
+        );
+        md.appendMarkdown(`\n\n**Block predicates**: ${steps.join(' · ')}`);
+        if (itCond) {
+          md.appendMarkdown(`\n\n**Condition \`${itCond.code.toUpperCase()}\`**: ${itCond.meaning}`);
+        }
       }
       if (entry.forms.length === 1) {
         const form = entry.forms[0];
@@ -3656,6 +3709,243 @@ function makeAssemblyDocumentLinkProvider(architecture) {
 }
 
 // =============================================================================
+// Numeric Literal Base Conversion Hover
+// =============================================================================
+
+/**
+ * Parses an integer literal token into `{ value: BigInt, base: 'hex'|'bin'|'dec' }`.
+ * Supports `0x...`, `$...` (hex), `0b...`, `%...` (binary), and signed/unsigned
+ * decimal literals (plus Forth `#...` decimal prefix).
+ */
+function parseNumericLiteral(raw, isForth) {
+  if (!raw) return undefined;
+  let negative = false;
+  let body = raw;
+
+  if (body.startsWith('-')) { negative = true; body = body.slice(1); }
+  else if (body.startsWith('+')) { body = body.slice(1); }
+
+  let base;
+  let digits;
+  if (/^0[xX]([0-9a-fA-F]+)$/.test(body)) {
+    base = 'hex';
+    digits = body.slice(2);
+  } else if (/^\$([+-]?)([0-9a-fA-F]+)$/.test(body)) {
+    const m = body.match(/^\$([+-]?)([0-9a-fA-F]+)$/);
+    if (m[1] === '-') negative = !negative;
+    base = 'hex';
+    digits = m[2];
+  } else if (/^0[bB]([01]+)$/.test(body)) {
+    base = 'bin';
+    digits = body.slice(2);
+  } else if (isForth && /^%([+-]?)([01]+)$/.test(body)) {
+    const m = body.match(/^%([+-]?)([01]+)$/);
+    if (m[1] === '-') negative = !negative;
+    base = 'bin';
+    digits = m[2];
+  } else if (isForth && /^#([+-]?)([0-9]+)$/.test(body)) {
+    const m = body.match(/^#([+-]?)([0-9]+)$/);
+    if (m[1] === '-') negative = !negative;
+    base = 'dec';
+    digits = m[2];
+  } else if (/^[0-9]+$/.test(body)) {
+    base = 'dec';
+    digits = body;
+  } else {
+    return undefined;
+  }
+
+  try {
+    let value;
+    if (base === 'hex') value = BigInt(`0x${digits}`);
+    else if (base === 'bin') value = BigInt(`0b${digits}`);
+    else value = BigInt(digits);
+    if (negative && value !== 0n) value = -value;
+    return { value, base };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Formats a binary digit string padded to a multiple of 4 bits with `_` nibble separators. */
+function formatGroupedBinary(binDigits) {
+  const paddedLen = Math.max(4, Math.ceil(binDigits.length / 4) * 4);
+  const padded = binDigits.padStart(paddedLen, '0');
+  return padded.replace(/(.{4})(?=.)/g, '$1_');
+}
+
+/** Builds a compact Markdown table displaying hex, decimal, binary, and printable ASCII for `value`. */
+function formatNumericHoverMarkdown(rawText, value, isForth) {
+  const rows = [];
+  if (value >= 0n) {
+    const hexDigits = value.toString(16).toUpperCase();
+    const hexVal = isForth ? `\`0x${hexDigits}\` (\`$${hexDigits}\`)` : `\`0x${hexDigits}\``;
+    rows.push(`| Hex | ${hexVal} |`);
+
+    if (value >= 0x80000000n && value <= 0xFFFFFFFFn) {
+      const s32 = value - 0x100000000n;
+      rows.push(`| Dec | \`${value.toString(10)}\` (i32: \`${s32.toString(10)}\`) |`);
+    } else {
+      rows.push(`| Dec | \`${value.toString(10)}\` |`);
+    }
+
+    if (value <= 0xFFFFFFFFFFFFFFFFn) {
+      rows.push(`| Bin | \`0b${formatGroupedBinary(value.toString(2))}\` |`);
+    }
+
+    if (value >= 0x20n && value <= 0x7En) {
+      const ch = String.fromCharCode(Number(value));
+      let asciiCell;
+      if (value === 0x20n) asciiCell = "`' '` (space)";
+      else if (ch === '`') asciiCell = "`` '`' ``";
+      else if (ch === '|') asciiCell = "`'\\|'`";
+      else asciiCell = `\`'${ch}'\``;
+      rows.push(`| ASCII | ${asciiCell} |`);
+    }
+  } else {
+    const absVal = -value;
+    const absHex = absVal.toString(16).toUpperCase();
+    if (value >= -0x80000000n) {
+      const u32 = value & 0xFFFFFFFFn;
+      const u32Hex = u32.toString(16).toUpperCase().padStart(8, '0');
+      rows.push(`| Hex | \`-0x${absHex}\` (u32: \`0x${u32Hex}\`) |`);
+      rows.push(`| Dec | \`${value.toString(10)}\` (u32: \`${u32.toString(10)}\`) |`);
+      rows.push(`| Bin | \`0b${formatGroupedBinary(u32.toString(2).padStart(32, '0'))}\` (u32) |`);
+    } else if (value >= -0x8000000000000000n) {
+      const u64 = value & 0xFFFFFFFFFFFFFFFFn;
+      const u64Hex = u64.toString(16).toUpperCase().padStart(16, '0');
+      rows.push(`| Hex | \`-0x${absHex}\` (u64: \`0x${u64Hex}\`) |`);
+      rows.push(`| Dec | \`${value.toString(10)}\` |`);
+      rows.push(`| Bin | \`0b${formatGroupedBinary(u64.toString(2).padStart(64, '0'))}\` (u64) |`);
+    } else {
+      rows.push(`| Hex | \`-0x${absHex}\` |`);
+      rows.push(`| Dec | \`${value.toString(10)}\` |`);
+    }
+  }
+
+  const md = new vscode.MarkdownString();
+  md.appendMarkdown(`**\`${rawText}\`** · Numeric literal\n\n| Base | Value |\n| --- | --- |\n${rows.join('\n')}`);
+  md.isTrusted = false;
+  return md;
+}
+
+/**
+ * Checks whether `position` in a Forth document falls inside a `( ... )`
+ * comment, `\` / `\#` line comment, or `s"`/`."`/`abort"` string literal.
+ */
+function isForthPositionInCommentOrString(document, position) {
+  const targetOffset = document.offsetAt(position);
+  const text = document.getText(new vscode.Range(new vscode.Position(0, 0), position));
+  const len = text.length;
+  let pos = 0;
+  const isWs = ch => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+  const isLineBreak = ch => ch === '\r' || ch === '\n';
+
+  while (pos < len) {
+    while (pos < len && isWs(text[pos])) pos += 1;
+    if (pos >= len) break;
+    if (text[pos] === '(' && (pos + 1 >= len || isWs(text[pos + 1]))) {
+      const closeIdx = text.indexOf(')', pos + 1);
+      if (closeIdx < 0) return true;
+      pos = closeIdx + 1;
+      continue;
+    }
+    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\\\-=*]/.test(text[pos + 1]))) {
+      let end = pos;
+      while (end < len && !isLineBreak(text[end])) end += 1;
+      if (end >= targetOffset) return true;
+      pos = end;
+      continue;
+    }
+    const wordStart = pos;
+    while (pos < len && !isWs(text[pos])) pos += 1;
+    const wordLower = text.slice(wordStart, pos).toLowerCase();
+    if (FORTH_STRING_WORDS.has(wordLower)) {
+      if (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+      let closed = false;
+      while (pos < len && !isLineBreak(text[pos])) {
+        if (text[pos] === '"') { pos += 1; closed = true; break; }
+        pos += 1;
+      }
+      if (!closed) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Finds an assembly integer literal (`0x...`, `$...`, `0b...`, or decimal) at
+ * `character` on a comment-stripped assembly line, excluding numeric local
+ * labels (`1:`, `1f`, `1b`), identifiers (`r0`, `RAM_TASK0`), and floats (`1.5`).
+ */
+function findAssemblyNumericAt(codeLine, lineNumber, character) {
+  const pattern = /(?:[+-])?(?:0[xX][0-9a-fA-F]+|\$[0-9a-fA-F]+|0[bB][01]+|[0-9]+)/g;
+  for (const match of codeLine.matchAll(pattern)) {
+    let start = match.index;
+    const end = start + match[0].length;
+    if (character < start || character > end) continue;
+
+    let raw = match[0];
+    // Treat leading `+`/`-` as a binary operator rather than a unary sign when
+    // immediately preceded by an operand token (e.g. `FOO-4` -> `4`, not `-4`).
+    if ((raw[0] === '+' || raw[0] === '-') && start > 0 && /[A-Za-z0-9_.)\]]/.test(codeLine[start - 1])) {
+      start += 1;
+      raw = raw.slice(1);
+      if (character < start) continue;
+    }
+
+    const prevCh = start > 0 ? codeLine[start - 1] : '';
+    const nextCh = end < codeLine.length ? codeLine[end] : '';
+    if (/[A-Za-z0-9_.]/.test(prevCh) || /[A-Za-z0-9_.]/.test(nextCh)) continue;
+    // Skip GNU numeric local label definitions (`1:`, `2:`).
+    if (nextCh === ':' && /^[0-9]+$/.test(raw)) continue;
+
+    const parsed = parseNumericLiteral(raw, false);
+    if (!parsed) continue;
+    return {
+      raw,
+      value: parsed.value,
+      base: parsed.base,
+      range: new vscode.Range(lineNumber, start, lineNumber, end)
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Creates a VS Code HoverProvider that shows hex / dec / bin / printable ASCII
+ * conversions when hovering numeric literals in Forth or ARM/RISC-V assembly.
+ */
+function makeNumericHoverProvider(mode) {
+  const isForth = mode === 'Forth';
+  return {
+    provideHover(document, position) {
+      if (isForth) {
+        if (isForthPositionInCommentOrString(document, position)) return undefined;
+        const range = document.getWordRangeAtPosition(position, /\S+/);
+        if (!range) return undefined;
+        const beforeToken = document.lineAt(range.start.line).text.slice(0, range.start.character);
+        // Skip character literals like `char 5` / `[char] 0` (which evaluate to ASCII codes).
+        if (/(?:^|\s)\[?char\]?\s+$/i.test(beforeToken)) return undefined;
+        const raw = document.getText(range);
+        const parsed = parseNumericLiteral(raw, true);
+        if (!parsed) return undefined;
+        return new vscode.Hover(formatNumericHoverMarkdown(raw, parsed.value, true), range);
+      }
+
+      const inBlockBefore = isInsidePrecedingBlockComment(document, position.line, mode);
+      const rawLine = document.lineAt(position.line).text;
+      const stripped = stripAssemblyLineComments(rawLine, inBlockBefore, mode);
+      if (isPositionInAssemblyString(stripped.code, position.character)) return undefined;
+
+      const found = findAssemblyNumericAt(stripped.code, position.line, position.character);
+      if (!found) return undefined;
+      return new vscode.Hover(formatNumericHoverMarkdown(found.raw, found.value, false), found.range);
+    }
+  };
+}
+
+// =============================================================================
 // Editor Visual Aids: RISC-V Register Inlay Hints & Forth Pass-Through Styling
 // =============================================================================
 
@@ -3837,6 +4127,9 @@ function activate(context) {
   const rvDefinitions = makeAssemblyDefinitionProvider('RISC-V', forthProvider, rvMacros);
   const armLocalHover = makeAssemblyLocalHoverProvider('ARM');
   const rvLocalHover = makeAssemblyLocalHoverProvider('RISC-V');
+  const forthNumericHover = makeNumericHoverProvider('Forth');
+  const armNumericHover = makeNumericHoverProvider('ARM');
+  const rvNumericHover = makeNumericHoverProvider('RISC-V');
   const armDocumentLinks = makeAssemblyDocumentLinkProvider('ARM');
   const rvDocumentLinks = makeAssemblyDocumentLinkProvider('RISC-V');
   const signatureHelpMetadata = { triggerCharacters: [' ', '\t', ','], retriggerCharacters: [' ', '\t', ','] };
@@ -3859,6 +4152,8 @@ function activate(context) {
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rvData)),
     vscode.languages.registerHoverProvider('amforth-arm-asm', armLocalHover),
     vscode.languages.registerHoverProvider('amforth-rv-asm', rvLocalHover),
+    vscode.languages.registerHoverProvider('amforth-arm-asm', armNumericHover),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', rvNumericHover),
     vscode.languages.registerHoverProvider('amforth-arm-asm', symbolProvider),
     vscode.languages.registerHoverProvider('amforth-rv-asm', symbolProvider),
     vscode.languages.registerHoverProvider('amforth-arm-asm', forthProvider),
@@ -3869,6 +4164,7 @@ function activate(context) {
     vscode.languages.registerCompletionItemProvider('amforth-rv-asm', rvCompletions, '.'),
     vscode.languages.registerInlayHintsProvider('amforth-rv-asm', makeRvForthRegisterInlayProvider(rvData)),
     vscode.languages.registerHoverProvider('amforth-forth', forthProvider),
+    vscode.languages.registerHoverProvider('amforth-forth', forthNumericHover),
     vscode.languages.registerDefinitionProvider('amforth-forth', forthProvider),
     vscode.languages.registerDefinitionProvider('amforth-arm-asm', armDefinitions),
     vscode.languages.registerDefinitionProvider('amforth-rv-asm', rvDefinitions),

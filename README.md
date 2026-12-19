@@ -59,7 +59,7 @@ The extension reads generated workspace data when present:
 * Assembler symbols come from the nearest `amforth.sym` at or above the source file (falling back to workspace symbol files for shared sources such as `core/words/`). They provide hover details and operand completions. In Forth, symbols can be completed and hovered after the special `symbol` word.
 * Macros are discovered from `macros.inc` files in the workspace.
 
-Hover shows instruction descriptions and formats, directive syntax and help, Forth register mappings, macro declarations and comments, assembler symbol details, or Forth dictionary information as applicable.
+Hover shows instruction descriptions and formats (including ARM branch/IT condition flag explanations and RISC-V CSR names, addresses, and bitfields—even for numeric CSR addresses on CSR instructions), directive syntax and help, Forth register mappings, macro declarations and comments, numeric base conversions (hex / dec / bin / printable ASCII) for hex (`0x...`, `$...`), binary (`0b...`, `%...`), and decimal literals, assembler symbol details, or Forth dictionary information as applicable.
 
 ![Hover ARM](doc/img/hover-arm.png)
 

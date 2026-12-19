@@ -218,26 +218,64 @@ x31  || Temporary / scratch register (ABI: t6; callee-saved).
 
 [csrs]
 # name || address || description
-mstatus   || 0x300 || Machine Status: MIE[3] (global IRQ enable), MPIE[7] (prior MIE), MPP[12:11] (prior priv mode).
-misa      || 0x301 || Machine ISA: reports XLEN (bits 31:30) and implemented extensions (I, M, A, C, F, ...).
-mie       || 0x304 || Machine Interrupt Enable: MSIE[3] (SW IRQ), MTIE[7] (timer), MEIE[11] (external).
-mtvec     || 0x305 || Machine Trap-Vector Base: BASE[31:2] + MODE[1:0] (0=Direct, 1=Vectored interrupts).
-mscratch  || 0x340 || Machine Scratch: dedicated 32-bit scratch register for trap handlers (e.g. swap SP).
-mepc      || 0x341 || Machine Exception PC: interrupted/faulting instruction PC (restored by MRET).
-mcause    || 0x342 || Machine Trap Cause: bit 31 = 1 for Interrupt, 0 for Exception; bits [30:0] = cause code.
-mtval     || 0x343 || Machine Trap Value: faulting virtual/memory address or illegal instruction encoding.
-mip       || 0x344 || Machine Interrupt Pending: MSIP[3], MTIP[7], MEIP[11].
-mcycle    || 0xB00 || Machine 64-bit cycle counter (low 32 bits).
-mcycleh   || 0xB80 || Machine 64-bit cycle counter (high 32 bits).
-minstret  || 0xB02 || Machine 64-bit retired instruction counter (low 32 bits).
-minstreth || 0xB82 || Machine 64-bit retired instruction counter (high 32 bits).
-mhartid   || 0xF14 || Hardware Thread (Hart) ID (read-only; 0 on single-core MCUs).
-cycle     || 0xC00 || Unprivileged 64-bit cycle counter (low 32 bits; read-only).
-cycleh    || 0xC80 || Unprivileged 64-bit cycle counter (high 32 bits; read-only).
-time      || 0xC01 || Unprivileged 64-bit real-time wall-clock counter (low 32 bits; read-only).
-timeh     || 0xC81 || Unprivileged 64-bit real-time wall-clock counter (high 32 bits; read-only).
-instret   || 0xC02 || Unprivileged 64-bit retired instruction counter (low 32 bits; read-only).
-instreth  || 0xC82 || Unprivileged 64-bit retired instruction counter (high 32 bits; read-only).
+fflags        || 0x001 || Floating-Point Accrued Exceptions: NX[0], UF[1], OF[2], DZ[3], NV[4].
+frm           || 0x002 || Floating-Point Dynamic Rounding Mode (bits [2:0]).
+fcsr          || 0x003 || Floating-Point Control and Status Register: frm[7:5] + fflags[4:0].
+mstatus       || 0x300 || Machine Status: MIE[3] (global IRQ enable), MPIE[7] (prior MIE), MPP[12:11] (prior priv mode).
+misa          || 0x301 || Machine ISA: reports XLEN (bits 31:30) and implemented extensions (I, M, A, C, F, ...).
+medeleg       || 0x302 || Machine Exception Delegation: bit N delegates synchronous exception N to S-mode.
+mideleg       || 0x303 || Machine Interrupt Delegation: bit N delegates interrupt N to S-mode.
+mie           || 0x304 || Machine Interrupt Enable: MSIE[3] (SW IRQ), MTIE[7] (timer), MEIE[11] (external).
+mtvec         || 0x305 || Machine Trap-Vector Base: BASE[31:2] + MODE[1:0] (0=Direct, 1=Vectored interrupts).
+mcounteren    || 0x306 || Machine Counter-Enable: allows lower privilege modes to read cycle[0], time[1], instret[2], hpmcounter3..31.
+mstatush      || 0x310 || Additional Machine Status (RV32 upper 32 bits): SBE[4], MBE[5] endianness controls.
+mcountinhibit || 0x320 || Machine Counter-Inhibit: halts mcycle[0], minstret[2], and mhpmcounter3..31 when set.
+mscratch      || 0x340 || Machine Scratch: dedicated 32-bit scratch register for trap handlers (e.g. swap SP).
+mepc          || 0x341 || Machine Exception PC: interrupted/faulting instruction PC (restored by MRET).
+mcause        || 0x342 || Machine Trap Cause: bit 31 = 1 for Interrupt, 0 for Exception; bits [30:0] = cause code.
+mtval         || 0x343 || Machine Trap Value: faulting virtual/memory address or illegal instruction encoding.
+mip           || 0x344 || Machine Interrupt Pending: MSIP[3], MTIP[7], MEIP[11].
+mtinst        || 0x34A || Machine Trap Instruction (transformed faulting instruction, if supported).
+mtval2        || 0x34B || Machine Bad Guest Physical Address (hypervisor extension).
+pmpcfg0       || 0x3A0 || Physical Memory Protection configuration for regions 0..3 (8 bits each: L[7], A[4:3], X[2], W[1], R[0]).
+pmpcfg1       || 0x3A1 || Physical Memory Protection configuration for regions 4..7 (RV32).
+pmpcfg2       || 0x3A2 || Physical Memory Protection configuration for regions 8..11.
+pmpcfg3       || 0x3A3 || Physical Memory Protection configuration for regions 12..15 (RV32).
+pmpaddr0      || 0x3B0 || Physical Memory Protection address register 0 (bits [33:2] of physical address).
+pmpaddr1      || 0x3B1 || Physical Memory Protection address register 1.
+pmpaddr2      || 0x3B2 || Physical Memory Protection address register 2.
+pmpaddr3      || 0x3B3 || Physical Memory Protection address register 3.
+pmpaddr4      || 0x3B4 || Physical Memory Protection address register 4.
+pmpaddr5      || 0x3B5 || Physical Memory Protection address register 5.
+pmpaddr6      || 0x3B6 || Physical Memory Protection address register 6.
+pmpaddr7      || 0x3B7 || Physical Memory Protection address register 7.
+pmpaddr8      || 0x3B8 || Physical Memory Protection address register 8.
+pmpaddr9      || 0x3B9 || Physical Memory Protection address register 9.
+pmpaddr10     || 0x3BA || Physical Memory Protection address register 10.
+pmpaddr11     || 0x3BB || Physical Memory Protection address register 11.
+pmpaddr12     || 0x3BC || Physical Memory Protection address register 12.
+pmpaddr13     || 0x3BD || Physical Memory Protection address register 13.
+pmpaddr14     || 0x3BE || Physical Memory Protection address register 14.
+pmpaddr15     || 0x3BF || Physical Memory Protection address register 15.
+dcsr          || 0x7B0 || Debug Control and Status Register (Debug Mode).
+dpc           || 0x7B1 || Debug PC: address to resume on `dret` (Debug Mode).
+dscratch0     || 0x7B2 || Debug Scratch Register 0 (Debug Mode).
+dscratch1     || 0x7B3 || Debug Scratch Register 1 (Debug Mode).
+mcycle        || 0xB00 || Machine 64-bit cycle counter (low 32 bits).
+mcycleh       || 0xB80 || Machine 64-bit cycle counter (high 32 bits).
+minstret      || 0xB02 || Machine 64-bit retired instruction counter (low 32 bits).
+minstreth     || 0xB82 || Machine 64-bit retired instruction counter (high 32 bits).
+cycle         || 0xC00 || Unprivileged 64-bit cycle counter (low 32 bits; read-only).
+cycleh        || 0xC80 || Unprivileged 64-bit cycle counter (high 32 bits; read-only).
+time          || 0xC01 || Unprivileged 64-bit real-time wall-clock counter (low 32 bits; read-only).
+timeh         || 0xC81 || Unprivileged 64-bit real-time wall-clock counter (high 32 bits; read-only).
+instret       || 0xC02 || Unprivileged 64-bit retired instruction counter (low 32 bits; read-only).
+instreth      || 0xC82 || Unprivileged 64-bit retired instruction counter (high 32 bits; read-only).
+mvendorid     || 0xF11 || Machine Vendor ID: JEDEC manufacturer ID (read-only; 0 = non-commercial/unimplemented).
+marchid       || 0xF12 || Machine Architecture ID: base microarchitecture ID (read-only).
+mimpid        || 0xF13 || Machine Implementation ID: processor implementation version (read-only).
+mhartid       || 0xF14 || Hardware Thread (Hart) ID (read-only; 0 on single-core MCUs).
+mconfigptr    || 0xF15 || Machine Configuration Data Structure Pointer (read-only; 0 = not present).
 
 [forth-registers]
 # alias || native

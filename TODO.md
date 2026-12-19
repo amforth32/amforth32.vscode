@@ -19,7 +19,7 @@ Potential VS Code IntelliSense and editor-intelligence additions for `amforth-ar
 - [x] **5. Live Buffer Awareness (Before Rebuild)**
   - Parse definitions in the currently open Forth file (`:`, `constant`, `variable`, `value`, `user`, `create`) for immediate completion, hover, and Go to Definition before rebuilding `amforth.toc`.
   - Parse local `.equ`, `.set`, and `.macro` definitions in the current assembly buffer before rebuilding `amforth.sym`.
-- [ ] **6. Richer Hover Information**
+- [x] **6. Richer Hover Information**
   - Numeric base conversion on hover for hex (`0x...`, `$...`), binary (`0b...`), and decimal literals (hex / dec / bin / printable ASCII).
   - Architecture details: ARM branch condition flag explanations (`bhi` → `C=1 && Z=0`) and RISC-V CSR descriptions/addresses (`mstatus`, `mtvec`, `mcause`, `mepc`, etc.).
 
