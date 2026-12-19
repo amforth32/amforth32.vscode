@@ -37,16 +37,16 @@ The language modes provide architecture-appropriate line and block comments, bra
 
 ## Completions, signature help, and hover help
 
-Forth completion shows the word's stack effect and description when provided; hover shows those details and its TOC source location.
+Forth completion shows the word's stack effect and description when provided; hover shows those details and its source location. Definitions in the currently open Forth buffer (`:`, `:~`, `:immed`, `constant`, `2constant`, `variable`, `nvariable`, `2variable`, `dvariable`, `value`, `2value`, `dvalue`, `user`, `create`, `<builds`, `defer`, `synonym`, and `alias`) are parsed live for immediate completion, hover, and Go to Definition before rebuilding `amforth.toc`.
 
 ![Completion Forth](doc/img/comp-forth.png)
 
 
-Assembly completions include supported instructions, directives with syntax and descriptions, registers in operand positions, and labels for branch targets. RISC-V completion accepts Forth register aliases and inserts the corresponding native register name. AmForth register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, and `DBG`) show their architecture-specific mapping in hover help and operand completions.
+Assembly completions include supported instructions, directives with syntax and descriptions, registers in operand positions, labels for branch targets, and live local `.equ`/`.equiv`/`.eqv`/`.set`/`=`/ARM `.req` symbols and labels from the current file before rebuilding `amforth.sym`. RISC-V completion accepts Forth register aliases and inserts the corresponding native register name. AmForth register aliases (`FW`, `FIP`, `TOS`, `DSP`, `RSP`, `UP`, and `DBG`) show their architecture-specific mapping in hover help and operand completions.
 
 ![Completion RISC-V](doc/img/comp-rv.png)
 
-Macros declared in workspace `macros.inc` files are available for assembly completion, signature help, and hover help. Their declaration arguments and nearby comment description are shown when available. Files under `arm/` and `rv/` contribute to the matching architecture's macro set; a macro from `core/macros.inc` can serve as a shared definition.
+Macros declared in workspace `macros.inc` files—as well as `.macro` definitions in the currently open assembly buffer—are available for assembly completion, signature help, hover help, semantic highlighting, and Go to Definition. Their declaration arguments and nearby comment description are shown when available. Files under `arm/` and `rv/` contribute to the matching architecture's macro set; a macro from `core/macros.inc` can serve as a shared definition.
 
 Signature help triggers in ARM and RISC-V assembly as you type spaces and commas after an instruction, assembler directive, or workspace `.macro` name (such as `CODEWORD`, `COLON`, or `CONSTANT`), displaying operand syntax and highlighting the active parameter.
 
@@ -115,7 +115,7 @@ Syntax coloring is handled by the TextMate grammars in `syntaxes/`: `arm.tmLangu
 Editor intelligence is registered in `extension.js` as language providers:
 
 * Architecture-specific assembly reference tables are stored as plain-text files under `data/` (`data/common.txt`, `data/arm.txt`, and `data/riscv.txt`), aligned with [arm-cortex-m-refcard.html](doc/arm-cortex-m-refcard.html) and [rv32im-refcard.html](doc/rv32im-refcard.html), and loaded at runtime to power instruction, register, CSR, condition, and directive hover, completion, and signature help.
-* Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup (including punctuation words). The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, signature help, hover, and Go to Definition.
+* Shared Forth dictionary providers merge live definitions parsed from the currently open Forth buffer with `amforth.toc` entries for completion, hover, and definition lookup (including punctuation words). The symbol provider reads generated symbol tables, while architecture-specific assembly providers merge live local `.equ`/`.equiv`/`.eqv`/`.set`/`=`/ARM `.req`, label, and `.macro` definitions with workspace `amforth.sym` and `macros.inc` data for highlighting, completion, signature help, hover, and Go to Definition.
 * Assembly definition and document link providers resolve file-local labels (including GNU numeric local labels `1f`/`1b`), `.equ`/`.equiv`/`.eqv`/`.set`/`=`/ARM `.req` constants, local and `macros.inc` macros, `amforth.toc` dictionary entries, and clickable `.include "..."` paths.
 * Document symbol providers power the Outline view, Breadcrumbs, and in-editor symbol navigation for Forth definitions and ARM/RISC-V labels, macros, constants, and AmForth dictionary headers.
 * A workspace symbol provider (`Ctrl+T` / `Cmd+T`) indexes cached `amforth.toc` words (and their associated assembler symbols) alongside `macros.inc` macro definitions across the workspace.

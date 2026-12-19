@@ -16,11 +16,10 @@ Potential VS Code IntelliSense and editor-intelligence additions for `amforth-ar
   - Jump to `.macro` definitions in `macros.inc`.
   - Jump to file-local assembly labels (including GNU numeric local labels `1f` / `1b`) and `.equ`/`.set` definitions.
   - Make `.include "..."` paths clickable links in assembly files.
-- [ ] **5. Live Buffer Awareness (Before Rebuild)**
+- [x] **5. Live Buffer Awareness (Before Rebuild)**
   - Parse definitions in the currently open Forth file (`:`, `constant`, `variable`, `value`, `user`, `create`) for immediate completion, hover, and Go to Definition before rebuilding `amforth.toc`.
   - Parse local `.equ`, `.set`, and `.macro` definitions in the current assembly buffer before rebuilding `amforth.sym`.
 - [ ] **6. Richer Inlay Hints** (`registerInlayHintsProvider`)
-  - Add ARM Forth register alias hints (e.g., `r7` → `/TOS`, `r8` → `/DSP`, `r10` → `/FIP`, `r9` → `/FW`, `r11` → `/UP`, `r6` → `/DBG`) matching the existing RISC-V hints.
   - Annotate `.word XT_...` entries in assembly colon definitions with the Forth word name and stack effect from `amforth.toc`.
 - [ ] **7. Richer Hover Information**
   - Numeric base conversion on hover for hex (`0x...`, `$...`), binary (`0b...`), and decimal literals (hex / dec / bin / printable ASCII).

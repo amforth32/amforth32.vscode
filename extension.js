@@ -737,74 +737,94 @@ function makeForthProvider(context, symbolProvider) {
   function appendTocLocation(markdown, entry) {
     if (!entry?.location) return;
     const { uri, range } = entry.location;
-    const workspaceFolder = entry.tocUri && vscode.workspace.getWorkspaceFolder(entry.tocUri);
+    const workspaceFolder = entry.tocUri
+      ? vscode.workspace.getWorkspaceFolder(entry.tocUri)
+      : vscode.workspace.getWorkspaceFolder(uri);
     const basePath = workspaceFolder?.uri.fsPath || (entry.tocUri ? path.dirname(entry.tocUri.fsPath) : path.dirname(uri.fsPath));
     const relativePath = path.relative(basePath, uri.fsPath);
     markdown.appendMarkdown(`\n\nSource: \`${relativePath}:${range.start.line + 1}\``);
   }
 
-  return {
-    async provideDefinition(document, position) {
-      const words = await getWords(document);
-      if (words.size === 0) return undefined;
-      const lookupIndex = getLookupIndex(words);
-      const lookup = token => {
-        const key = token.toLowerCase();
-        return words.get(key) || lookupIndex.get(key);
-      };
+  /**
+   * Resolves a Forth token at `position` against live buffer definitions first
+   * (when `document` is a Forth file) and then `amforth.toc`, trying the full
+   * whitespace-delimited token before falling back to a delimiter-trimmed span.
+   */
+  async function resolveForthTokenAt(document, position) {
+    const isForthDoc = document.languageId === 'amforth-forth';
+    const localDefs = isForthDoc ? parseForthDocument(document).definitions : undefined;
+    const words = await getWords(document);
+    const lookupIndex = words.size > 0 ? getLookupIndex(words) : undefined;
 
-      // Forth words are whitespace-delimited and frequently consist of
-      // punctuation (e.g. `+`, `@`, `!`, `c@`, `>r`, `0=`, `[']`, `s"`).
-      // Fall back to a narrower token range if adjacent delimiters like `(` or
-      // `{` wrap a word without intervening whitespace.
-      const fullRange = document.getWordRangeAtPosition(position, /\S+/);
-      if (!fullRange) return undefined;
-      let range = fullRange;
-      let entry = lookup(document.getText(fullRange));
+    const lookup = token => {
+      const key = token.toLowerCase();
+      if (localDefs) {
+        const local = selectActiveLocalDef(localDefs.get(key), position);
+        if (local) return local;
+      }
+      if (words.size > 0) return words.get(key) || lookupIndex.get(key);
+      return undefined;
+    };
 
-      if (!entry) {
-        const innerRange = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
-        if (innerRange && !innerRange.isEqual(fullRange)) {
-          const innerEntry = lookup(document.getText(innerRange));
-          if (innerEntry) {
-            range = innerRange;
-            entry = innerEntry;
-          }
+    const fullRange = document.getWordRangeAtPosition(position, isForthDoc ? /\S+/ : /[^\s()[\]{}"'`]+/);
+    if (!fullRange) return undefined;
+    let range = fullRange;
+    let entry = lookup(document.getText(fullRange));
+
+    if (!entry && isForthDoc) {
+      const innerRange = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
+      if (innerRange && !innerRange.isEqual(fullRange)) {
+        const innerEntry = lookup(document.getText(innerRange));
+        if (innerEntry) {
+          range = innerRange;
+          entry = innerEntry;
         }
       }
+    }
 
-      const location = entry?.location || entry?.tocLocation;
+    return entry ? { range, entry } : undefined;
+  }
+
+  return {
+    async provideDefinition(document, position) {
+      const resolved = await resolveForthTokenAt(document, position);
+      const location = resolved?.entry?.location || resolved?.entry?.tocLocation;
       if (!location) return undefined;
       return [{
-        originSelectionRange: range,
+        originSelectionRange: resolved.range,
         targetUri: location.uri,
         targetRange: location.range,
         targetSelectionRange: location.range
       }];
     },
     async provideHover(document, position) {
-      const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
-      if (!range) return;
       // After Forth's `symbol` transpiler keyword, resolve the token against amforth.sym first.
-      const beforeToken = document.lineAt(range.start.line).text.slice(0, range.start.character);
-      if (/(?:^|\s)symbol\s+$/i.test(beforeToken)) {
-        const entry = (await symbolProvider.getSymbols(document)).get(document.getText(range).toLowerCase());
-        if (entry) {
-          const markdown = new vscode.MarkdownString();
-          markdown.appendMarkdown(`**${entry.name}** · AmForth assembler symbol`);
-          markdown.appendCodeblock(`Address: ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}\nSection: ${entry.section}\nSize: ${entry.size.startsWith('0x') ? entry.size : `0x${entry.size}`}\nFlags: ${entry.flags}`, 'text');
-          markdown.appendMarkdown('\n\nResolved for transpilation by `symbol`.');
-          appendTocLocation(markdown, await findTocEntry(document, entry.name));
-          markdown.isTrusted = false;
-          return new vscode.Hover(markdown, range);
+      const symRange = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
+      if (symRange) {
+        const beforeToken = document.lineAt(symRange.start.line).text.slice(0, symRange.start.character);
+        if (/(?:^|\s)symbol\s+$/i.test(beforeToken)) {
+          const entry = (await symbolProvider.getSymbols(document)).get(document.getText(symRange).toLowerCase());
+          if (entry) {
+            const markdown = new vscode.MarkdownString();
+            markdown.appendMarkdown(`**${entry.name}** · AmForth assembler symbol`);
+            markdown.appendCodeblock(`Address: ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}\nSection: ${entry.section}\nSize: ${entry.size.startsWith('0x') ? entry.size : `0x${entry.size}`}\nFlags: ${entry.flags}`, 'text');
+            markdown.appendMarkdown('\n\nResolved for transpilation by `symbol`.');
+            appendTocLocation(markdown, await findTocEntry(document, entry.name));
+            markdown.isTrusted = false;
+            return new vscode.Hover(markdown, symRange);
+          }
         }
       }
-      // Otherwise look up the token as a Forth word or generated dictionary label in amforth.toc.
-      const token = document.getText(range);
-      const entry = await findTocEntry(document, token) || (await getWords(document)).get(token.toLowerCase());
-      if (!entry) return;
+      // Otherwise look up the token in live buffer definitions (for Forth files) or amforth.toc.
+      const resolved = await resolveForthTokenAt(document, position);
+      if (!resolved) return;
+      const { range, entry } = resolved;
       const markdown = new vscode.MarkdownString();
-      markdown.appendMarkdown(`**${entry.word}**`);
+      if (entry.isLocalBuffer) {
+        markdown.appendMarkdown(`**${entry.word}** · \`${entry.definingWord}\` *(current file)*`);
+      } else {
+        markdown.appendMarkdown(`**${entry.word}**`);
+      }
       if (entry.signature) markdown.appendMarkdown(`  \n\`${entry.signature}\``);
       if (entry.description) markdown.appendMarkdown(`\n\n${entry.description}`);
       appendTocLocation(markdown, entry);
@@ -837,24 +857,41 @@ function makeForthProvider(context, symbolProvider) {
             return item;
           });
       }
-      // Otherwise offer Forth dictionary words, mapping TOC definition types to VS Code item kinds.
+      // Otherwise merge live definitions in the current Forth buffer with `amforth.toc`
+      // words so newly-added definitions complete immediately before rebuilding the TOC.
       const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
       const prefix = range
         ? document.getText(new vscode.Range(range.start, position)).toLowerCase()
         : '';
-      const entries = [...(await getWords(document)).values()]
+      const merged = new Map(await getWords(document));
+      if (document.languageId === 'amforth-forth') {
+        const { definitions } = parseForthDocument(document);
+        for (const [key, list] of definitions.entries()) {
+          if (list.length === 1 && list[0].location.range.contains(position)) continue;
+          const local = selectActiveLocalDef(list, position);
+          const existing = merged.get(key);
+          merged.set(key, {
+            ...local,
+            signature: local.signature || existing?.signature || '',
+            description: local.description || existing?.description || ''
+          });
+        }
+      }
+      const entries = [...merged.values()]
         .filter(entry => entry.word.toLowerCase().startsWith(prefix))
         .sort((a, b) => a.word.localeCompare(b.word));
       return entries.map(entry => {
         let kind = vscode.CompletionItemKind.Function;
-        if (/^(?:ENV_)?CONSTANT$/.test(entry.type)) kind = vscode.CompletionItemKind.Constant;
-        else if (/^(?:D|N)?VARIABLE$|^(?:D)?VALUE$|^USER$/.test(entry.type)) kind = vscode.CompletionItemKind.Variable;
-        else if (/^(?:CODE)?ALIAS$/.test(entry.type)) kind = vscode.CompletionItemKind.Reference;
+        if (/^(?:ENV_|2)?CONSTANT$/.test(entry.type)) kind = vscode.CompletionItemKind.Constant;
+        else if (/^(?:D|N|2)?VARIABLE$|^(?:D|2)?VALUE$|^USER$|^CREATE$/.test(entry.type)) kind = vscode.CompletionItemKind.Variable;
+        else if (/^(?:CODE|COLON)?ALIAS$/.test(entry.type)) kind = vscode.CompletionItemKind.Reference;
         const item = new vscode.CompletionItem(entry.word, kind);
         item.filterText = entry.word;
         item.range = range || new vscode.Range(position, position);
         if (entry.signature) item.detail = entry.signature;
+        else if (entry.isLocalBuffer) item.detail = entry.definingWord;
         if (entry.description) item.documentation = entry.description;
+        else if (entry.isLocalBuffer) item.documentation = `Defined on line ${entry.line + 1} of current file.`;
         return item;
       });
     },
@@ -895,12 +932,14 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
       const replaceRange = currentWord
         ? new vscode.Range(position.line, position.character - prefix.length, position.line, position.character)
         : new vscode.Range(position, position);
-      const trimmed = beforeCursor.trimStart();
+      let trimmed = beforeCursor.trimStart();
+      let labelPrefix;
+      while ((labelPrefix = trimmed.match(/^(?:[A-Za-z_.$][\w.$]*|\d+):[ \t]*/))) {
+        trimmed = trimmed.slice(labelPrefix[0].length);
+      }
       const firstToken = trimmed.match(/^([A-Za-z_.][\w.]*)/);
       const mnemonic = firstToken ? firstToken[1].toLowerCase() : '';
       const hasOperandArea = !!firstToken && /^\s/.test(trimmed.slice(firstToken[0].length));
-
-      if (hasOperandArea && prefix.startsWith('.')) return [];
 
       const items = [];
       const add = (label, kind, detail, documentation, insertText) => {
@@ -926,7 +965,9 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
       };
 
       // Operand position: determine whether this operand expects a branch label
-      // (based on mnemonic and comma count) or a general register/symbol operand.
+      // (based on mnemonic and comma count) or a general register/symbol operand,
+      // merging live local labels and `.equ`/`.set`/`=`/ARM `.req` definitions
+      // before `amforth.sym` is rebuilt.
       if (hasOperandArea) {
         const commaCount = (trimmed.match(/,/g) || []).length;
         const isBranchTarget = branchOps.has(mnemonic) && (
@@ -937,17 +978,54 @@ function makeAssemblyCompletionProvider(archData, symbolProvider) {
           (architecture === 'RISC-V' && ['beqz', 'bnez', 'blez', 'bgez', 'bltz', 'bgtz'].includes(mnemonic) && commaCount >= 1) ||
           (architecture === 'RISC-V' && ['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu', 'ble', 'bgt', 'bleu', 'bgtu'].includes(mnemonic) && commaCount >= 2)
         );
+        const localDefs = parseAssemblyLocalDefinitions(document, architecture);
+        const scopeId = localDefs.lineMacroScope[position.line] ?? -1;
+        const seenLocal = new Set();
+
+        const addLocalLabels = () => {
+          for (const [labelName, defs] of localDefs.namedLabels.entries()) {
+            const visible = filterScopedAssemblyDefs(defs, scopeId);
+            if (visible.length === 0) continue;
+            if (visible.length === 1 && visible[0].range.contains(position)) continue;
+            seenLocal.add(labelName.toLowerCase());
+            add(labelName, vscode.CompletionItemKind.Reference, 'Label', `Defined on line ${visible[0].line + 1} of current file.`);
+          }
+        };
+        const addLocalConstants = includeReq => {
+          for (const [constName, defs] of localDefs.constants.entries()) {
+            const visible = filterScopedAssemblyDefs(defs, scopeId);
+            if (visible.length === 0) continue;
+            if (visible.length === 1 && visible[0].range.contains(position)) continue;
+            const entry = selectActiveLocalDef(visible, position);
+            if (!includeReq && entry.directive === '.req') continue;
+            seenLocal.add(constName.toLowerCase());
+            const kind = entry.directive === '.req'
+              ? vscode.CompletionItemKind.Variable
+              : vscode.CompletionItemKind.Constant;
+            const detail = entry.directive === '.req'
+              ? `.req ${entry.expr} (local)`
+              : entry.expr ? `${entry.directive} = ${entry.expr} (local)` : `${entry.directive} (local)`;
+            const doc = entry.description || `Defined on line ${entry.line + 1} of current file.`;
+            add(constName, kind, detail, doc);
+          }
+        };
+
         if (isBranchTarget) {
-          const labels = new Set();
-          for (const match of document.getText().matchAll(/^\s*([A-Za-z_.$][\w.$]*):/gm)) labels.add(match[1]);
-          for (const label of labels) add(label, vscode.CompletionItemKind.Reference, 'Label');
-          for (const entry of (await symbolProvider.getSymbols(document)).values()) addSymbol(entry);
+          addLocalLabels();
+          addLocalConstants(false);
+          for (const entry of (await symbolProvider.getSymbols(document)).values()) {
+            if (!seenLocal.has(entry.name.toLowerCase())) addSymbol(entry);
+          }
         } else {
           for (const [name, description, native] of registers) {
             const registerText = architecture === 'RISC-V' && native ? native.split(' ')[0] : undefined;
             add(name, vscode.CompletionItemKind.Variable, native ? `AmForth register → ${native}` : 'Register', description, registerText);
           }
-          for (const entry of (await symbolProvider.getSymbols(document)).values()) addSymbol(entry);
+          addLocalConstants(true);
+          addLocalLabels();
+          for (const entry of (await symbolProvider.getSymbols(document)).values()) {
+            if (!seenLocal.has(entry.name.toLowerCase())) addSymbol(entry);
+          }
         }
         return items;
       }
@@ -1100,10 +1178,27 @@ function makeMacroProvider(macroStore, architecture) {
     return result;
   }
 
+  /**
+   * Returns the effective macro Map for `document`, overlaying any `.macro`
+   * definitions parsed from the live assembly buffer on top of workspace
+   * `macros.inc` entries.
+   */
+  async function getMacrosForDocument(document) {
+    const workspaceMacros = await getMacros();
+    if (!document) return workspaceMacros;
+    const { localMacros } = parseAssemblyLocalDefinitions(document, architecture);
+    if (localMacros.size === 0) return workspaceMacros;
+    const merged = new Map(workspaceMacros);
+    for (const [key, list] of localMacros.entries()) {
+      if (list.length > 0) merged.set(key, list[list.length - 1]);
+    }
+    return merged;
+  }
+
   const legend = new vscode.SemanticTokensLegend(['function']);
   /** Masks comments and literals in `range`, then emits `function` semantic tokens for known macro names. */
   function tokens(document, range) {
-    return getMacros().then(macros => {
+    return getMacrosForDocument(document).then(macros => {
       const builder = new vscode.SemanticTokensBuilder(legend);
       const source = document.getText(range);
       const masked = source.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:#|\/\/|;|@)[^\r\n]*/g, match => match.replace(/[^\r\n]/g, ' '));
@@ -1123,11 +1218,12 @@ function makeMacroProvider(macroStore, architecture) {
     provideHover: async (document, position) => {
       const range = document.getWordRangeAtPosition(position, /[A-Za-z_.$][\w.$]*/);
       if (!range) return;
-      const entry = (await getMacros()).get(document.getText(range).toLowerCase());
+      const entry = (await getMacrosForDocument(document)).get(document.getText(range).toLowerCase());
       if (!entry) return;
-      const md = new vscode.MarkdownString(`**${entry.name}** · AmForth macro`);
+      const md = new vscode.MarkdownString(entry.isLocalBuffer ? `**${entry.name}** · Local assembly macro` : `**${entry.name}** · AmForth macro`);
       md.appendCodeblock(`.macro ${entry.name}${entry.args ? ` ${entry.args}` : ''}`, architecture === 'ARM' ? 'arm' : 'riscv');
       if (entry.description) md.appendMarkdown(entry.description);
+      if (entry.isLocalBuffer) md.appendMarkdown(`${entry.description ? '\n\n' : ''}Defined on line ${entry.line + 1}.`);
       md.isTrusted = false;
       return new vscode.Hover(md, range);
     },
@@ -1137,18 +1233,26 @@ function makeMacroProvider(macroStore, architecture) {
       const match = line.match(/[A-Za-z_.$][\w.$]*$/);
       const prefix = match ? match[0] : '';
       const range = match ? new vscode.Range(position.line, position.character - prefix.length, position.line, position.character) : new vscode.Range(position, position);
-      return [...(await getMacros()).values()].filter(entry => entry.name.toLowerCase().startsWith(prefix.toLowerCase())).map(entry => {
-        const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.Function);
-        item.range = range;
-        item.filterText = entry.name;
-        item.detail = `.macro ${entry.name}${entry.args ? ` ${entry.args}` : ''}`;
-        if (entry.description) item.documentation = entry.description;
-        return item;
-      });
+      const macros = await getMacrosForDocument(document);
+      return [...macros.values()]
+        .filter(entry => {
+          if (entry.isLocalBuffer && entry.range?.contains(position)) return false;
+          return entry.name.toLowerCase().startsWith(prefix.toLowerCase());
+        })
+        .map(entry => {
+          const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.Function);
+          item.range = range;
+          item.filterText = entry.name;
+          item.detail = `.macro ${entry.name}${entry.args ? ` ${entry.args}` : ''}`;
+          if (entry.description) item.documentation = entry.description;
+          else if (entry.isLocalBuffer) item.documentation = `Local macro (line ${entry.line + 1}).`;
+          return item;
+        });
     },
     provideDocumentSemanticTokens: document => tokens(document, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length))),
     provideDocumentRangeSemanticTokens: (document, range) => tokens(document, range),
-    getMacros
+    getMacros,
+    getMacrosForDocument
   };
 }
 
@@ -1325,7 +1429,9 @@ function buildMacroSignature(entry) {
   const label = rawArgs ? `${entry.name} ${rawArgs}` : entry.name;
   const doc = new vscode.MarkdownString();
   if (entry.description) doc.appendMarkdown(`${entry.description}\n\n`);
-  const sourceLabel = entry.source ? vscode.workspace.asRelativePath(entry.source, false) : 'macros.inc';
+  const sourceLabel = entry.source
+    ? vscode.workspace.asRelativePath(entry.source, false)
+    : (entry.isLocalBuffer ? 'current buffer' : 'macros.inc');
   doc.appendMarkdown(`*AmForth macro from* \`${sourceLabel}\``);
   doc.isTrusted = false;
 
@@ -1673,7 +1779,7 @@ function makeAssemblySignatureHelpProvider(archData, macroProvider) {
           activeParameter = callCtx.commaCount > 0 || /^\S+\s/.test(callCtx.operandsPrefix.trimStart()) ? 1 : 0;
         }
       } else {
-        const macroEntry = (await macroProvider.getMacros()).get(callCtx.tokenLower);
+        const macroEntry = (await macroProvider.getMacrosForDocument(document)).get(callCtx.tokenLower);
         if (macroEntry) {
           const built = buildMacroSignature(macroEntry);
           signatures = [built.signature];
@@ -1716,291 +1822,391 @@ const FORTH_COLON_ENDERS = new Set([';', ';i', ';d']);
 
 /**
  * Maps top-level AmForth32 Forth defining words (other than `:`, `:~`,
- * `:immed`, and `:noname`) to their VS Code `SymbolKind` and whether they
- * consume a second target word (such as `synonym <new> <old>` and
- * `alias <new> <old>`).
+ * `:immed`, and `:noname`) to their VS Code `SymbolKind`, normalized TOC type,
+ * and whether they consume a second target word (such as `synonym <new> <old>`
+ * and `alias <new> <old>`).
  */
 function getForthDefiningWordInfo(wordLower) {
   switch (wordLower) {
     case 'constant':
-      return { kind: vscode.SymbolKind.Constant };
+    case '2constant':
+      return { kind: vscode.SymbolKind.Constant, tocType: 'CONSTANT' };
     case 'variable':
     case 'nvariable':
+    case '2variable':
+    case 'dvariable':
+      return { kind: vscode.SymbolKind.Variable, tocType: 'VARIABLE' };
     case 'value':
+    case '2value':
+    case 'dvalue':
+      return { kind: vscode.SymbolKind.Variable, tocType: 'VALUE' };
     case 'user':
+      return { kind: vscode.SymbolKind.Variable, tocType: 'USER' };
     case 'create':
     case '<builds':
-      return { kind: vscode.SymbolKind.Variable };
+      return { kind: vscode.SymbolKind.Variable, tocType: 'CREATE' };
     case 'defer':
-      return { kind: vscode.SymbolKind.Function };
+      return { kind: vscode.SymbolKind.Function, tocType: 'DEFER' };
     case 'synonym':
     case 'alias':
-      return { kind: vscode.SymbolKind.Function, skipExtraToken: true };
+      return { kind: vscode.SymbolKind.Function, tocType: 'ALIAS', skipExtraToken: true };
     default:
       return undefined;
   }
 }
 
+const forthDocumentCache = new WeakMap();
+
 /**
- * Creates a VS Code DocumentSymbolProvider for `amforth-forth` files.
- * Parses `:`, `:~`, `:immed`, and `:noname` definitions (terminated by `;`,
- * `;i`, or `;d`) and top-level defining words (`constant`, `variable`,
- * `nvariable`, `value`, `user`, `create`, `<builds`, `defer`, `synonym`,
- * `alias`) while skipping comments, string literals, next-token-consuming
- * words, and `{ ... }` / `{{ ... }}` assembler pass-through blocks, attaching
- * nearby `( ... )` or `\# ( ... )` / `\ ( ... )` stack-effect comments as
- * symbol details.
+ * Extracts up to two immediately preceding `\` / `\#` comment lines above
+ * `defOffset` in a Forth buffer, skipping horizontal separator bars.
+ */
+function extractForthPrecedingComment(document, defOffset) {
+  const defLine = document.positionAt(defOffset).line;
+  const collected = [];
+  for (let line = defLine - 1; line >= 0 && line >= defLine - 2; line -= 1) {
+    const raw = document.lineAt(line).text.trim();
+    if (!raw) break;
+    const match = raw.match(/^\\#?(?:\s+(.*))?$/);
+    if (!match) break;
+    const content = (match[1] || '').trim();
+    if (!content || /^[-=*#~_]+$/.test(content)) break;
+    collected.unshift(content);
+  }
+  return collected.join(' ');
+}
+
+/**
+ * Parses a live `amforth-forth` buffer (cached per `document.version`),
+ * returning both `DocumentSymbol[]` for Outline/Breadcrumbs and a `Map` of
+ * lowercased word names to live definition entries for completion, hover, and
+ * Go to Definition before `amforth.toc` is rebuilt.
+ */
+function parseForthDocument(document) {
+  const cached = forthDocumentCache.get(document);
+  if (cached && cached.version === document.version) return cached.result;
+
+  const text = document.getText();
+  const len = text.length;
+  const symbols = [];
+  const definitions = new Map();
+  let pos = 0;
+
+  const addDefinition = entry => {
+    const key = entry.word.toLowerCase();
+    let list = definitions.get(key);
+    if (!list) {
+      list = [];
+      definitions.set(key, list);
+    }
+    list.push(entry);
+  };
+
+  const isWs = ch => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+  const isLineBreak = ch => ch === '\r' || ch === '\n';
+  const isAtLineStart = offset => offset === 0 || text[offset - 1] === '\n' || text[offset - 1] === '\r';
+
+  const skipHorizontalWs = () => {
+    while (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+  };
+
+  const skipAllWs = () => {
+    while (pos < len && isWs(text[pos])) pos += 1;
+  };
+
+  const skipToEndOfLine = () => {
+    while (pos < len && !isLineBreak(text[pos])) pos += 1;
+  };
+
+  const readRawWord = () => {
+    skipAllWs();
+    if (pos >= len) return undefined;
+    const start = pos;
+    while (pos < len && !isWs(text[pos])) pos += 1;
+    return { text: text.slice(start, pos), start, end: pos };
+  };
+
+  const skipQuotedString = () => {
+    if (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+    while (pos < len && !isLineBreak(text[pos])) {
+      if (text[pos] === '"') {
+        pos += 1;
+        return;
+      }
+      pos += 1;
+    }
+  };
+
+  const skipPassthrough = () => {
+    if (text.startsWith('{{', pos)) {
+      const endIdx = text.indexOf('}}', pos + 2);
+      pos = endIdx >= 0 ? endIdx + 2 : len;
+      return true;
+    }
+    if (text[pos] === '{') {
+      const endIdx = text.indexOf('}', pos + 1);
+      pos = endIdx >= 0 ? endIdx + 1 : len;
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * Reads stack-effect comments and an optional trailing same-line `\` / `\#`
+   * description immediately following a definition header. Crossing a newline
+   * is allowed only for colon definitions and only when the comment contains
+   * `--`.
+   */
+  const readStackEffect = allowNextLine => {
+    const parts = [];
+    let description = '';
+    let acceptedEnd = pos;
+    let crossedNewline = false;
+
+    while (pos < len) {
+      const saved = pos;
+      skipHorizontalWs();
+      if (pos < len && isLineBreak(text[pos])) {
+        if (!allowNextLine || parts.length > 0 || crossedNewline) {
+          pos = saved;
+          break;
+        }
+        while (pos < len && isLineBreak(text[pos])) pos += 1;
+        skipHorizontalWs();
+        crossedNewline = true;
+      }
+      // Same-line `\# ...` or `\ ...` comment carrying an optional `( ... )` stack effect and/or prose description.
+      if (!crossedNewline && pos < len && text[pos] === '\\') {
+        const afterSlash = text[pos + 1] === '#' ? pos + 2 : pos + 1;
+        if (afterSlash >= len || isWs(text[afterSlash])) {
+          const lineStart = afterSlash;
+          skipToEndOfLine();
+          const restOfLine = text.slice(lineStart, pos).trim();
+          if (parts.length === 0) {
+            const sigMatch = restOfLine.match(/^((?:\([^)]*\)\s*)+)(.*)$/);
+            if (sigMatch) {
+              parts.push(sigMatch[1].replace(/\s+/g, ' ').trim());
+              description = sigMatch[2].trim();
+              acceptedEnd = pos;
+            } else if (restOfLine && !/^[-=*#~_]+$/.test(restOfLine)) {
+              description = restOfLine;
+            }
+          } else if (restOfLine && !/^[-=*#~_]+$/.test(restOfLine)) {
+            description = restOfLine;
+          }
+          break;
+        }
+      }
+      if (pos >= len || text[pos] !== '(' || (pos + 1 < len && !isWs(text[pos + 1]))) {
+        pos = saved;
+        break;
+      }
+      const closeIdx = text.indexOf(')', pos + 1);
+      if (closeIdx < 0) {
+        pos = saved;
+        break;
+      }
+      const rawComment = text.slice(pos, closeIdx + 1).replace(/\s+/g, ' ').trim();
+      if (crossedNewline && !rawComment.includes('--')) {
+        pos = saved;
+        break;
+      }
+      parts.push(rawComment);
+      pos = closeIdx + 1;
+      acceptedEnd = pos;
+    }
+
+    return { detail: parts.join(' '), description, endOffset: acceptedEnd };
+  };
+
+  let activeColon = null;
+  const closeActiveColon = endOffset => {
+    if (!activeColon) return;
+    const safeEnd = Math.max(endOffset, activeColon.minEndOffset);
+    activeColon.symbol.range = new vscode.Range(
+      document.positionAt(activeColon.startOffset),
+      document.positionAt(safeEnd)
+    );
+    activeColon = null;
+  };
+
+  while (pos < len) {
+    skipAllWs();
+    if (pos >= len) break;
+
+    // Skip Forth assembler pass-through blocks (`{ ... }` and `{{ ... }}`).
+    if (skipPassthrough()) continue;
+
+    // Skip `(` comments (standard whitespace-delimited paren comments).
+    if (text[pos] === '(' && (pos + 1 >= len || isWs(text[pos + 1]))) {
+      const closeIdx = text.indexOf(')', pos + 1);
+      pos = closeIdx >= 0 ? closeIdx + 1 : len;
+      continue;
+    }
+
+    // Skip `\` and `\#` line comments (including separator lines such as `\ ----`).
+    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\\\-=*]/.test(text[pos + 1]))) {
+      skipToEndOfLine();
+      continue;
+    }
+
+    const token = readRawWord();
+    if (!token) break;
+    const lower = token.text.toLowerCase();
+
+    // Skip Forth string literals so `:` or `;` inside strings cannot affect definitions.
+    if (FORTH_STRING_WORDS.has(lower)) {
+      skipQuotedString();
+      if (activeColon) activeColon.lastEndOffset = pos;
+      continue;
+    }
+    if (/^(?:s|abort|\.)?"/i.test(token.text)) {
+      const quoteIdx = token.text.indexOf('"');
+      if (token.text.indexOf('"', quoteIdx + 1) < 0) {
+        skipQuotedString();
+      }
+      if (activeColon) activeColon.lastEndOffset = pos;
+      continue;
+    }
+
+    // Skip literal next-token arguments (e.g. `[char] ;`, `' :`, `postpone ;`, `symbol XT_FOO`).
+    if (FORTH_TOKEN_CONSUMERS.has(lower)) {
+      const consumed = readRawWord();
+      if (activeColon) activeColon.lastEndOffset = consumed ? consumed.end : token.end;
+      continue;
+    }
+
+    // Inside a colon definition, watch for `;` / `;i` / `;d` or column-0 recovery on unclosed definitions.
+    if (activeColon) {
+      if (FORTH_COLON_ENDERS.has(lower)) {
+        closeActiveColon(token.end);
+        continue;
+      }
+      if (FORTH_COLON_STARTERS.has(lower) && isAtLineStart(token.start)) {
+        closeActiveColon(activeColon.lastEndOffset);
+      } else {
+        activeColon.lastEndOffset = token.end;
+        continue;
+      }
+    }
+
+    // Top-level named colon definitions (`:`, `:~`, `:immed`).
+    if (lower === ':' || lower === ':~' || lower === ':immed') {
+      const nameToken = readRawWord();
+      if (!nameToken) break;
+      const { detail: stackDetail, description: inlineDesc, endOffset } = readStackEffect(true);
+      const minEndOffset = Math.max(nameToken.end, endOffset);
+      const detail = lower === ':'
+        ? stackDetail
+        : stackDetail ? `${lower} · ${stackDetail}` : lower;
+      const selectionRange = new vscode.Range(document.positionAt(nameToken.start), document.positionAt(nameToken.end));
+      const symbol = new vscode.DocumentSymbol(
+        nameToken.text,
+        detail,
+        vscode.SymbolKind.Function,
+        new vscode.Range(document.positionAt(token.start), document.positionAt(minEndOffset)),
+        selectionRange
+      );
+      symbols.push(symbol);
+      addDefinition({
+        word: nameToken.text,
+        type: lower === ':immed' ? 'IMMED' : 'COLON',
+        definingWord: lower,
+        signature: stackDetail,
+        description: inlineDesc || extractForthPrecedingComment(document, token.start),
+        location: new vscode.Location(document.uri, selectionRange),
+        line: selectionRange.start.line,
+        isLocalBuffer: true
+      });
+      activeColon = { symbol, startOffset: token.start, minEndOffset, lastEndOffset: minEndOffset };
+      continue;
+    }
+
+    if (lower === ':noname') {
+      const { detail, endOffset } = readStackEffect(true);
+      const minEndOffset = Math.max(token.end, endOffset);
+      const symbol = new vscode.DocumentSymbol(
+        token.text,
+        detail,
+        vscode.SymbolKind.Function,
+        new vscode.Range(document.positionAt(token.start), document.positionAt(minEndOffset)),
+        new vscode.Range(document.positionAt(token.start), document.positionAt(token.end))
+      );
+      symbols.push(symbol);
+      activeColon = { symbol, startOffset: token.start, minEndOffset, lastEndOffset: minEndOffset };
+      continue;
+    }
+
+    // Top-level defining words (`constant`, `2constant`, `variable`, `nvariable`, `2variable`, `dvariable`,
+    // `value`, `2value`, `dvalue`, `user`, `create`, `<builds`, `defer`, `synonym`, `alias`).
+    const defInfo = getForthDefiningWordInfo(lower);
+    if (defInfo) {
+      const nameToken = readRawWord();
+      if (!nameToken) break;
+      let endOffset = nameToken.end;
+      let extraToken;
+      if (defInfo.skipExtraToken) {
+        extraToken = readRawWord();
+        if (extraToken) endOffset = extraToken.end;
+      }
+      const stack = readStackEffect(false);
+      if (stack.endOffset > endOffset) endOffset = stack.endOffset;
+      const selectionRange = new vscode.Range(document.positionAt(nameToken.start), document.positionAt(nameToken.end));
+      const symbol = new vscode.DocumentSymbol(
+        nameToken.text,
+        stack.detail || lower,
+        defInfo.kind,
+        new vscode.Range(document.positionAt(token.start), document.positionAt(endOffset)),
+        selectionRange
+      );
+      symbols.push(symbol);
+      let description = stack.description || extractForthPrecedingComment(document, token.start);
+      if (!description && extraToken) {
+        description = `${lower === 'synonym' ? 'Synonym' : 'Alias'} for \`${extraToken.text}\`.`;
+      }
+      addDefinition({
+        word: nameToken.text,
+        type: defInfo.tocType,
+        definingWord: lower,
+        signature: stack.detail,
+        description,
+        location: new vscode.Location(document.uri, selectionRange),
+        line: selectionRange.start.line,
+        isLocalBuffer: true
+      });
+    }
+  }
+
+  if (activeColon) closeActiveColon(activeColon.lastEndOffset);
+  const result = { symbols, definitions };
+  forthDocumentCache.set(document, { version: document.version, result });
+  return result;
+}
+
+/**
+ * Selects the active live local definition for `position`: if a symbol is
+ * redefined in the same file, chooses the last definition at or before
+ * `position.line` (falling back to the first definition).
+ */
+function selectActiveLocalDef(entries, position) {
+  if (!entries || entries.length === 0) return undefined;
+  if (entries.length === 1 || !position) return entries[0];
+  let chosen;
+  for (const entry of entries) {
+    if (entry.line <= position.line) chosen = entry;
+    else break;
+  }
+  return chosen || entries[0];
+}
+
+/**
+ * Creates a VS Code DocumentSymbolProvider for `amforth-forth` files powered
+ * by the shared live Forth buffer parser.
  */
 function makeForthDocumentSymbolProvider() {
   return {
     provideDocumentSymbols(document) {
-      const text = document.getText();
-      const len = text.length;
-      const symbols = [];
-      let pos = 0;
-
-      const isWs = ch => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
-      const isLineBreak = ch => ch === '\r' || ch === '\n';
-      const isAtLineStart = offset => offset === 0 || text[offset - 1] === '\n' || text[offset - 1] === '\r';
-
-      const skipHorizontalWs = () => {
-        while (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
-      };
-
-      const skipAllWs = () => {
-        while (pos < len && isWs(text[pos])) pos += 1;
-      };
-
-      const skipToEndOfLine = () => {
-        while (pos < len && !isLineBreak(text[pos])) pos += 1;
-      };
-
-      const readRawWord = () => {
-        skipAllWs();
-        if (pos >= len) return undefined;
-        const start = pos;
-        while (pos < len && !isWs(text[pos])) pos += 1;
-        return { text: text.slice(start, pos), start, end: pos };
-      };
-
-      const skipQuotedString = () => {
-        if (pos < len && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
-        while (pos < len && !isLineBreak(text[pos])) {
-          if (text[pos] === '"') {
-            pos += 1;
-            return;
-          }
-          pos += 1;
-        }
-      };
-
-      const skipPassthrough = () => {
-        if (text.startsWith('{{', pos)) {
-          const endIdx = text.indexOf('}}', pos + 2);
-          pos = endIdx >= 0 ? endIdx + 2 : len;
-          return true;
-        }
-        if (text[pos] === '{') {
-          const endIdx = text.indexOf('}', pos + 1);
-          pos = endIdx >= 0 ? endIdx + 1 : len;
-          return true;
-        }
-        return false;
-      };
-
-      /**
-       * Reads stack-effect comments immediately following a definition header:
-       * either one or more `( ... )` paren comments or a same-line `\# ( ... )`
-       * / `\ ( ... )` transpiler/line comment starting with a `( ... )` stack
-       * effect. Crossing a newline is allowed only for colon definitions and
-       * only when the comment contains `--`.
-       */
-      const readStackEffect = allowNextLine => {
-        const parts = [];
-        let acceptedEnd = pos;
-        let crossedNewline = false;
-
-        while (pos < len) {
-          const saved = pos;
-          skipHorizontalWs();
-          if (pos < len && isLineBreak(text[pos])) {
-            if (!allowNextLine || parts.length > 0 || crossedNewline) {
-              pos = saved;
-              break;
-            }
-            while (pos < len && isLineBreak(text[pos])) pos += 1;
-            skipHorizontalWs();
-            crossedNewline = true;
-          }
-          // Same-line `\# ( ... )` or `\ ( ... )` doc comment carrying a stack effect.
-          if (!crossedNewline && parts.length === 0 && pos < len && text[pos] === '\\') {
-            const afterSlash = text[pos + 1] === '#' ? pos + 2 : pos + 1;
-            if (afterSlash >= len || isWs(text[afterSlash])) {
-              const lineStart = afterSlash;
-              skipToEndOfLine();
-              const restOfLine = text.slice(lineStart, pos).trim();
-              const sigMatch = restOfLine.match(/^((?:\([^)]*\)\s*)+)/);
-              if (sigMatch) {
-                parts.push(sigMatch[1].replace(/\s+/g, ' ').trim());
-                acceptedEnd = pos;
-              }
-              break;
-            }
-          }
-          if (pos >= len || text[pos] !== '(' || (pos + 1 < len && !isWs(text[pos + 1]))) {
-            pos = saved;
-            break;
-          }
-          const closeIdx = text.indexOf(')', pos + 1);
-          if (closeIdx < 0) {
-            pos = saved;
-            break;
-          }
-          const rawComment = text.slice(pos, closeIdx + 1).replace(/\s+/g, ' ').trim();
-          if (crossedNewline && !rawComment.includes('--')) {
-            pos = saved;
-            break;
-          }
-          parts.push(rawComment);
-          pos = closeIdx + 1;
-          acceptedEnd = pos;
-        }
-
-        return { detail: parts.join(' '), endOffset: acceptedEnd };
-      };
-
-      let activeColon = null;
-      const closeActiveColon = endOffset => {
-        if (!activeColon) return;
-        const safeEnd = Math.max(endOffset, activeColon.minEndOffset);
-        activeColon.symbol.range = new vscode.Range(
-          document.positionAt(activeColon.startOffset),
-          document.positionAt(safeEnd)
-        );
-        activeColon = null;
-      };
-
-      while (pos < len) {
-        skipAllWs();
-        if (pos >= len) break;
-
-        // Skip Forth assembler pass-through blocks (`{ ... }` and `{{ ... }}`).
-        if (skipPassthrough()) continue;
-
-        // Skip `(` comments (standard whitespace-delimited paren comments).
-        if (text[pos] === '(' && (pos + 1 >= len || isWs(text[pos + 1]))) {
-          const closeIdx = text.indexOf(')', pos + 1);
-          pos = closeIdx >= 0 ? closeIdx + 1 : len;
-          continue;
-        }
-
-        // Skip `\` and `\#` line comments (including separator lines such as `\ ----`).
-        if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\\\-=*]/.test(text[pos + 1]))) {
-          skipToEndOfLine();
-          continue;
-        }
-
-        const token = readRawWord();
-        if (!token) break;
-        const lower = token.text.toLowerCase();
-
-        // Skip Forth string literals so `:` or `;` inside strings cannot affect definitions.
-        if (FORTH_STRING_WORDS.has(lower)) {
-          skipQuotedString();
-          if (activeColon) activeColon.lastEndOffset = pos;
-          continue;
-        }
-        if (/^(?:s|abort|\.)?"/i.test(token.text)) {
-          const quoteIdx = token.text.indexOf('"');
-          if (token.text.indexOf('"', quoteIdx + 1) < 0) {
-            skipQuotedString();
-          }
-          if (activeColon) activeColon.lastEndOffset = pos;
-          continue;
-        }
-
-        // Skip literal next-token arguments (e.g. `[char] ;`, `' :`, `postpone ;`, `symbol XT_FOO`).
-        if (FORTH_TOKEN_CONSUMERS.has(lower)) {
-          const consumed = readRawWord();
-          if (activeColon) activeColon.lastEndOffset = consumed ? consumed.end : token.end;
-          continue;
-        }
-
-        // Inside a colon definition, watch for `;` / `;i` / `;d` or column-0 recovery on unclosed definitions.
-        if (activeColon) {
-          if (FORTH_COLON_ENDERS.has(lower)) {
-            closeActiveColon(token.end);
-            continue;
-          }
-          if (FORTH_COLON_STARTERS.has(lower) && isAtLineStart(token.start)) {
-            closeActiveColon(activeColon.lastEndOffset);
-          } else {
-            activeColon.lastEndOffset = token.end;
-            continue;
-          }
-        }
-
-        // Top-level named colon definitions (`:`, `:~`, `:immed`).
-        if (lower === ':' || lower === ':~' || lower === ':immed') {
-          const nameToken = readRawWord();
-          if (!nameToken) break;
-          const { detail: stackDetail, endOffset } = readStackEffect(true);
-          const minEndOffset = Math.max(nameToken.end, endOffset);
-          const detail = lower === ':'
-            ? stackDetail
-            : stackDetail ? `${lower} · ${stackDetail}` : lower;
-          const symbol = new vscode.DocumentSymbol(
-            nameToken.text,
-            detail,
-            vscode.SymbolKind.Function,
-            new vscode.Range(document.positionAt(token.start), document.positionAt(minEndOffset)),
-            new vscode.Range(document.positionAt(nameToken.start), document.positionAt(nameToken.end))
-          );
-          symbols.push(symbol);
-          activeColon = { symbol, startOffset: token.start, minEndOffset, lastEndOffset: minEndOffset };
-          continue;
-        }
-
-        if (lower === ':noname') {
-          const { detail, endOffset } = readStackEffect(true);
-          const minEndOffset = Math.max(token.end, endOffset);
-          const symbol = new vscode.DocumentSymbol(
-            token.text,
-            detail,
-            vscode.SymbolKind.Function,
-            new vscode.Range(document.positionAt(token.start), document.positionAt(minEndOffset)),
-            new vscode.Range(document.positionAt(token.start), document.positionAt(token.end))
-          );
-          symbols.push(symbol);
-          activeColon = { symbol, startOffset: token.start, minEndOffset, lastEndOffset: minEndOffset };
-          continue;
-        }
-
-        // Top-level defining words (`constant`, `variable`, `nvariable`, `value`, `user`, `create`, `<builds`, `defer`, `synonym`, `alias`).
-        const defInfo = getForthDefiningWordInfo(lower);
-        if (defInfo) {
-          const nameToken = readRawWord();
-          if (!nameToken) break;
-          let endOffset = nameToken.end;
-          if (defInfo.skipExtraToken) {
-            const extra = readRawWord();
-            if (extra) endOffset = extra.end;
-          }
-          const stack = readStackEffect(false);
-          if (stack.endOffset > endOffset) endOffset = stack.endOffset;
-          const symbol = new vscode.DocumentSymbol(
-            nameToken.text,
-            stack.detail || lower,
-            defInfo.kind,
-            new vscode.Range(document.positionAt(token.start), document.positionAt(endOffset)),
-            new vscode.Range(document.positionAt(nameToken.start), document.positionAt(nameToken.end))
-          );
-          symbols.push(symbol);
-        }
-      }
-
-      if (activeColon) closeActiveColon(activeColon.lastEndOffset);
-      return symbols;
+      return parseForthDocument(document).symbols;
     }
   };
 }
@@ -2140,7 +2346,7 @@ function symbolKindForAssemblyMacro(macroUpper) {
 function makeAssemblyDocumentSymbolProvider(architecture, macroProvider) {
   return {
     async provideDocumentSymbols(document) {
-      const workspaceMacros = await macroProvider.getMacros();
+      const workspaceMacros = await macroProvider.getMacrosForDocument(document);
       const symbols = [];
       let inBlockComment = false;
       let activeMacro = null;
@@ -2885,15 +3091,37 @@ async function resolveAssemblyInclude(rawPath, document, architecture, searchDir
   return remember(matches[0]);
 }
 
+const assemblyLocalDefsCache = new WeakMap();
+
 /**
- * Scans an assembly document (skipping comments and string literals) and
- * indexes file-local definitions for Go to Definition:
- * - `.macro` definitions (case-insensitive) and `.macro ... .endm` line scopes
+ * Extracts a nearby preceding line comment (up to 3 lines above `lineNumber`)
+ * in an assembly buffer when no inline comment is present.
+ */
+function extractAssemblyPrecedingComment(document, lineNumber) {
+  for (let j = lineNumber - 1; j >= 0 && j >= lineNumber - 3; j -= 1) {
+    const raw = document.lineAt(j).text;
+    const comment = raw.match(/^\s*(?:\/\/|#|@|;)\s*(.*)$/);
+    if (comment && comment[1].trim()) return comment[1].trim();
+    if (raw.trim()) break;
+  }
+  return '';
+}
+
+/**
+ * Scans an assembly document (skipping comments and string literals, cached
+ * per `document.version`) and indexes live file-local definitions for
+ * completion, hover, signature help, semantic tokens, and Go to Definition:
+ * - `.macro` definitions (with parameter lists and doc comments) and `.macro ... .endm` scopes
  * - GNU numeric local labels (`1:`, `2:`, ...) with macro scope tracking
  * - Named labels (`loop:`, `.Ldone:`)
  * - `.equ`, `.equiv`, `.eqv`, `.set`, `NAME = expr`, and ARM `NAME .req reg`
  */
 function parseAssemblyLocalDefinitions(document, architecture) {
+  const cached = assemblyLocalDefsCache.get(document);
+  if (cached && cached.version === document.version && cached.architecture === architecture) {
+    return cached.result;
+  }
+
   const localMacros = new Map();
   const numericLabels = new Map();
   const namedLabels = new Map();
@@ -2924,17 +3152,26 @@ function parseAssemblyLocalDefinitions(document, architecture) {
     lineMacroScope[lineNumber] = currentMacroScopeId;
     if (!trimmed) continue;
 
-    // Handle `.macro` / `.endm` nesting and record file-local `.macro` names.
-    const macroDef = trimmedRight.match(/^([ \t]*)(\.macro)[ \t]+([A-Za-z_.$][\w.$]*)/i);
+    // Handle `.macro` / `.endm` nesting and record file-local `.macro` metadata.
+    const macroDef = trimmedRight.match(/^([ \t]*)(\.macro)[ \t]+([A-Za-z_.$][\w.$]*)(.*)$/i);
     if (macroDef) {
       const macroStartCol = macroDef[1].length;
       const name = macroDef[3];
       const nameStartCol = trimmedRight.indexOf(name, macroStartCol + macroDef[2].length);
-      addEntry(
-        localMacros,
-        name.toLowerCase(),
-        new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + name.length)
-      );
+      const args = macroDef[4].trim();
+      const description = stripped.comment || extractAssemblyPrecedingComment(document, lineNumber);
+      const range = new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + name.length);
+      addEntry(localMacros, name.toLowerCase(), {
+        name,
+        args,
+        description,
+        source: document.uri?.fsPath || '',
+        uri: document.uri,
+        line: lineNumber,
+        range,
+        location: new vscode.Location(document.uri, range),
+        isLocalBuffer: true
+      });
       if (activeMacroDepth === 0) {
         currentMacroScopeId = nextMacroScopeId;
         nextMacroScopeId += 1;
@@ -2963,7 +3200,7 @@ function parseAssemblyLocalDefinitions(document, architecture) {
       if (/^\d+$/.test(labelName)) {
         addEntry(numericLabels, labelName, { line: lineNumber, startCol, endCol, range, macroScopeId: scopeId });
       } else {
-        addEntry(namedLabels, labelName, { range, macroScopeId: scopeId });
+        addEntry(namedLabels, labelName, { name: labelName, line: lineNumber, range, macroScopeId: scopeId });
       }
       pos = endCol + 1;
       while (pos < trimmedRight.length && (trimmedRight[pos] === ' ' || trimmedRight[pos] === '\t')) pos += 1;
@@ -2973,11 +3210,18 @@ function parseAssemblyLocalDefinitions(document, architecture) {
     if (!rest) continue;
 
     // `.equ`, `.equiv`, `.eqv`, `.set` constant definitions.
-    const equMatch = rest.match(/^(\.?(?:equ|equiv|eqv|set))[ \t]+([A-Za-z_.$][\w.$]*)[ \t]*,/i);
+    const equMatch = rest.match(/^(\.?(?:equ|equiv|eqv|set))[ \t]+([A-Za-z_.$][\w.$]*)[ \t]*,(.*)$/i);
     if (equMatch) {
+      const directive = equMatch[1].startsWith('.') ? equMatch[1].toLowerCase() : `.${equMatch[1].toLowerCase()}`;
       const name = equMatch[2];
+      const expr = equMatch[3].trim();
       const nameStartCol = pos + rest.indexOf(name, equMatch[1].length);
       addEntry(constants, name, {
+        name,
+        directive,
+        expr,
+        description: stripped.comment || extractAssemblyPrecedingComment(document, lineNumber),
+        line: lineNumber,
         range: new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + name.length),
         macroScopeId: scopeId
       });
@@ -2986,10 +3230,16 @@ function parseAssemblyLocalDefinitions(document, architecture) {
 
     // ARM register alias directive (`NAME .req rN`).
     if (architecture === 'ARM') {
-      const reqMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]+\.req\b/i);
+      const reqMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]+\.req(?:[ \t]+([A-Za-z0-9_]+))?\b/i);
       if (reqMatch) {
         const name = reqMatch[1];
+        const expr = (reqMatch[2] || '').trim();
         addEntry(constants, name, {
+          name,
+          directive: '.req',
+          expr,
+          description: stripped.comment || extractAssemblyPrecedingComment(document, lineNumber),
+          line: lineNumber,
           range: new vscode.Range(lineNumber, pos, lineNumber, pos + name.length),
           macroScopeId: scopeId
         });
@@ -2998,17 +3248,25 @@ function parseAssemblyLocalDefinitions(document, architecture) {
     }
 
     // GAS symbol assignment (`NAME = expr`), excluding location-counter updates (`. = ...`).
-    const assignMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]*=(?!=)/);
+    const assignMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]*=(?!=)(.*)$/);
     if (assignMatch && assignMatch[1] !== '.') {
       const name = assignMatch[1];
+      const expr = assignMatch[2].trim();
       addEntry(constants, name, {
+        name,
+        directive: '=',
+        expr,
+        description: stripped.comment || extractAssemblyPrecedingComment(document, lineNumber),
+        line: lineNumber,
         range: new vscode.Range(lineNumber, pos, lineNumber, pos + name.length),
         macroScopeId: scopeId
       });
     }
   }
 
-  return { localMacros, numericLabels, namedLabels, constants, lineMacroScope };
+  const result = { localMacros, numericLabels, namedLabels, constants, lineMacroScope };
+  assemblyLocalDefsCache.set(document, { version: document.version, architecture, result });
+  return result;
 }
 
 /**
@@ -3087,9 +3345,9 @@ function makeAssemblyDefinitionProvider(architecture, forthProvider, macroProvid
       if (isStatementHead || isMacroDirectiveArg) {
         const tokenLower = token.toLowerCase();
         const localDefs = parseAssemblyLocalDefinitions(document, architecture);
-        const localMacroRanges = localDefs.localMacros.get(tokenLower);
-        if (localMacroRanges && localMacroRanges.length > 0) {
-          return localMacroRanges.map(targetRange => toLink(range, document.uri, targetRange));
+        const localMacroEntries = localDefs.localMacros.get(tokenLower);
+        if (localMacroEntries && localMacroEntries.length > 0) {
+          return localMacroEntries.map(entry => toLink(range, document.uri, entry.range));
         }
         const workspaceMacro = (await macroProvider.getMacros()).get(tokenLower);
         if (workspaceMacro?.location) {
@@ -3147,6 +3405,52 @@ function makeAssemblyDefinitionProvider(architecture, forthProvider, macroProvid
         return [toLink(range, tocLocation.uri, tocLocation.range)];
       }
       return undefined;
+    }
+  };
+}
+
+/**
+ * Creates a VS Code HoverProvider for live `.equ`, `.equiv`, `.eqv`, `.set`,
+ * `=`, and ARM `.req` definitions in the current assembly buffer before
+ * `amforth.sym` is rebuilt.
+ */
+function makeAssemblyLocalHoverProvider(architecture) {
+  const codeLang = architecture === 'ARM' ? 'arm' : 'riscv';
+  return {
+    provideHover(document, position) {
+      const inBlockBefore = isInsidePrecedingBlockComment(document, position.line, architecture);
+      const rawLine = document.lineAt(position.line).text;
+      const stripped = stripAssemblyLineComments(rawLine, inBlockBefore, architecture);
+      if (isPositionInAssemblyString(stripped.code, position.character)) return undefined;
+
+      const range = document.getWordRangeAtPosition(position, /[A-Za-z_.$][\w.$]*/);
+      if (!range) return undefined;
+      const token = document.getText(range);
+      if (stripped.code.slice(range.start.character, range.end.character) !== token) return undefined;
+      if (range.start.character > 0 && stripped.code[range.start.character - 1] === '\\') return undefined;
+
+      const localDefs = parseAssemblyLocalDefinitions(document, architecture);
+      const scopeId = localDefs.lineMacroScope[position.line] ?? -1;
+      const visible = filterScopedAssemblyDefs(localDefs.constants.get(token), scopeId);
+      if (visible.length === 0) return undefined;
+
+      const entry = selectActiveLocalDef(visible, position);
+      const md = new vscode.MarkdownString();
+      if (entry.directive === '.req') {
+        md.appendMarkdown(`**${entry.name}** · Local ARM register alias`);
+        md.appendCodeblock(`${entry.name} .req${entry.expr ? ` ${entry.expr}` : ''}`, codeLang);
+      } else if (entry.directive === '=') {
+        md.appendMarkdown(`**${entry.name}** · Local assembly symbol`);
+        md.appendCodeblock(`${entry.name} =${entry.expr ? ` ${entry.expr}` : ''}`, codeLang);
+      } else {
+        md.appendMarkdown(`**${entry.name}** · Local \`${entry.directive}\` symbol`);
+        md.appendCodeblock(`${entry.directive} ${entry.name}${entry.expr ? `, ${entry.expr}` : ''}`, codeLang);
+      }
+      if (entry.description) md.appendMarkdown(`${entry.description}\n\n`);
+      const countNote = visible.length > 1 ? ` (${visible.length} definitions in this file)` : '';
+      md.appendMarkdown(`Defined on line ${entry.line + 1}${countNote}.`);
+      md.isTrusted = false;
+      return new vscode.Hover(md, range);
     }
   };
 }
@@ -3369,6 +3673,8 @@ function activate(context) {
   const workspaceSymbols = makeWorkspaceSymbolProvider(forthProvider, macroStore);
   const armDefinitions = makeAssemblyDefinitionProvider('ARM', forthProvider, armMacros);
   const rvDefinitions = makeAssemblyDefinitionProvider('RISC-V', forthProvider, rvMacros);
+  const armLocalHover = makeAssemblyLocalHoverProvider('ARM');
+  const rvLocalHover = makeAssemblyLocalHoverProvider('RISC-V');
   const armDocumentLinks = makeAssemblyDocumentLinkProvider('ARM');
   const rvDocumentLinks = makeAssemblyDocumentLinkProvider('RISC-V');
   const signatureHelpMetadata = { triggerCharacters: [' ', '\t', ','], retriggerCharacters: [' ', '\t', ','] };
@@ -3389,6 +3695,8 @@ function activate(context) {
     vscode.languages.registerDocumentSemanticTokensProvider('amforth-rv-asm', rvMacros, new vscode.SemanticTokensLegend(['function'])),
     vscode.languages.registerHoverProvider('amforth-arm-asm', makeProvider(armData)),
     vscode.languages.registerHoverProvider('amforth-rv-asm', makeProvider(rvData)),
+    vscode.languages.registerHoverProvider('amforth-arm-asm', armLocalHover),
+    vscode.languages.registerHoverProvider('amforth-rv-asm', rvLocalHover),
     vscode.languages.registerHoverProvider('amforth-arm-asm', symbolProvider),
     vscode.languages.registerHoverProvider('amforth-rv-asm', symbolProvider),
     vscode.languages.registerHoverProvider('amforth-arm-asm', forthProvider),
