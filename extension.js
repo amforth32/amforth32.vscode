@@ -3956,7 +3956,8 @@ function makeNumericHoverProvider(mode) {
  */
 function makeRvForthRegisterInlayProvider(rvData) {
   // Native RISC-V registers also used by the Forth engine are annotated with
-  // their Forth aliases; mask comments and literals before searching the text.
+  // their Forth aliases; strip comments and mask string literals per line so
+  // quotes or apostrophes inside comments never swallow subsequent code.
   const aliasesByNativeRegister = {};
   for (const [alias, mappedRegisters] of Object.entries(rvData.forthRegisters)) {
     const nativeRegisters = mappedRegisters.match(/\b(?:s\d+|x\d+)\b/g) || [];
@@ -3965,25 +3966,31 @@ function makeRvForthRegisterInlayProvider(rvData) {
       if (!aliasesByNativeRegister[key]) aliasesByNativeRegister[key] = alias === 'DEBUG' ? 'DBG' : alias;
     }
   }
-  const registerPattern = new RegExp(`\\b(?:${Object.keys(aliasesByNativeRegister).sort((a, b) => b.length - a.length).join('|')})\\b`, 'gi');
-  const blank = text => text.replace(/[^\r\n]/g, ' ');
+  const registerKeys = Object.keys(aliasesByNativeRegister).sort((a, b) => b.length - a.length);
+  const registerPattern = registerKeys.length
+    ? new RegExp(`(?<![\\w.$])(?:${registerKeys.join('|')})(?![\\w.$:])`, 'gi')
+    : null;
+  const blank = text => ' '.repeat(text.length);
 
   return {
     provideInlayHints(document, range) {
-      const source = document.getText();
-      const code = source
-        .replace(/\/\*[\s\S]*?\*\//g, blank)
-        .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, blank)
-        .replace(/(?:#|\/\/|;|@)[^\r\n]*/g, blank);
+      if (!registerPattern || document.lineCount === 0) return [];
+      const startLine = Math.max(0, range.start.line);
+      const endLine = Math.min(document.lineCount - 1, range.end.line);
+      let inBlockComment = isInsidePrecedingBlockComment(document, startLine, 'RISC-V');
       const hints = [];
-      for (const match of code.matchAll(registerPattern)) {
-        const position = document.positionAt(match.index + match[0].length);
-        if (position.line < range.start.line || position.line > range.end.line) continue;
-        const alias = aliasesByNativeRegister[match[0].toLowerCase()];
-        const hint = new vscode.InlayHint(position, `/${alias}`, vscode.InlayHintKind.Type);
-        hint.paddingLeft = true;
-        hint.tooltip = `AmForth Forth register ${alias}: ${rvData.forthRegisterRoles[alias]}`;
-        hints.push(hint);
+      for (let lineNumber = startLine; lineNumber <= endLine; lineNumber += 1) {
+        const stripped = stripAssemblyLineComments(document.lineAt(lineNumber).text, inBlockComment, 'RISC-V');
+        inBlockComment = stripped.inBlockComment;
+        const codeLine = stripped.code.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, blank);
+        for (const match of codeLine.matchAll(registerPattern)) {
+          const position = new vscode.Position(lineNumber, match.index + match[0].length);
+          const alias = aliasesByNativeRegister[match[0].toLowerCase()];
+          const hint = new vscode.InlayHint(position, `/${alias}`, vscode.InlayHintKind.Type);
+          hint.paddingLeft = true;
+          hint.tooltip = `AmForth Forth register ${alias}: ${rvData.forthRegisterRoles[alias]}`;
+          hints.push(hint);
+        }
       }
       return hints;
     }

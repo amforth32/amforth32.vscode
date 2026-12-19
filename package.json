@@ -41,7 +41,8 @@
         "editor.colorDecorators": false
       },
       "[amforth-rv-asm]": {
-        "editor.colorDecorators": false
+        "editor.colorDecorators": false,
+        "editor.inlayHints.enabled": "on"
       },
       "[amforth-forth]": {
         "editor.colorDecorators": false

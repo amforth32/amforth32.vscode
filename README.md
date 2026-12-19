@@ -30,7 +30,7 @@ Forth highlighting covers definitions, control and core words, strings, numbers,
 
 ![hilite-forth](doc/img/hilite-forth.png)
 
-The language modes provide architecture-appropriate line and block comments, bracket matching, and automatic closing pairs. In RISC-V assembly, inlay hints annotate native registers used by the Forth engine with their Forth aliases (for example, `s3` is followed by the hint `/TOS`).
+The language modes provide architecture-appropriate line and block comments, bracket matching, and automatic closing pairs. In RISC-V assembly, inlay hints are enabled by default for `amforth-rv-asm` and annotate native registers used by the Forth engine with their Forth aliases (for example, `s3` is followed by the hint `/TOS`); you can override this with `"[amforth-rv-asm]": { "editor.inlayHints.enabled": ... }` in your settings.
 
 ![hilite-rv](doc/img/hilite-rv.png)
 
