@@ -392,8 +392,11 @@ function parseForthToc(contents, tocUri) {
   const lines = contents.split(/\r?\n/);
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
     const originalLine = lines[lineNumber];
-    const definition = originalLine.match(/^\s*[A-Za-z_]+\s+"([^"]+)"/);
+    const escapedDef = originalLine.match(/^\s*[A-Za-z_]+\s+"((?:\\.|[^"\\\s])*)"/);
+    const definition = escapedDef || originalLine.match(/^\s*[A-Za-z_]+\s+"([^"]+)"/);
     if (!definition) continue;
+    const rawWord = definition[1];
+    const word = escapedDef ? unescapeAsmString(rawWord) : rawWord;
 
     // Extract optional trailing `@ path:line[:column]` source location and resolve it
     // against the workspace folder so F12 navigation opens the original source file.
@@ -429,16 +432,20 @@ function parseForthToc(contents, tocUri) {
     const signatureMatch = comment.match(/^((?:\([^)]*\)\s*)+)(.*)$/);
     const signature = signatureMatch ? signatureMatch[1].trim() : '';
     const description = signatureMatch ? signatureMatch[2].trim() : comment;
-    const word = definition[1];
-    // The symbol is the first field after the word and comma. Match the
-    // original row because comments may appear before `@ path:line`.
-    const symbol = originalLine.match(/,\s*([^\s,@]+)/)?.[1];
-    const wordCol = originalLine.indexOf(`"${word}"`);
+    // Extract the assembler symbol after the quoted Forth word (and before any
+    // comments or `@ path:line`) so punctuation words like `,` or `c,` do not
+    // confuse the comma separator.
+    const afterWord = line.slice(definition[0].length)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\s#.*$/, '');
+    const symbol = afterWord.match(/^\s*,\s*([^\s,@]+)/)?.[1]
+      || afterWord.match(/^\s+([A-Za-z_.$][\w.$]*)/)?.[1];
+    const wordCol = originalLine.indexOf(`"${rawWord}"`);
     const tocLocation = tocUri
       ? new vscode.Location(
         tocUri,
         wordCol >= 0
-          ? new vscode.Range(lineNumber, wordCol + 1, lineNumber, wordCol + 1 + word.length)
+          ? new vscode.Range(lineNumber, wordCol + 1, lineNumber, wordCol + 1 + rawWord.length)
           : new vscode.Position(lineNumber, 0)
       )
       : undefined;
@@ -722,7 +729,8 @@ function makeForthProvider(context, symbolProvider) {
   /** Resolves a Forth word or generated assembler label against a cached reverse index of the TOC. */
   async function findTocEntry(document, token) {
     const words = await getWords(document);
-    return getLookupIndex(words).get(token.toLowerCase());
+    const key = token.toLowerCase();
+    return words.get(key) || getLookupIndex(words).get(key);
   }
 
   /** Appends a workspace-relative `Source: path:line` footer to hover markdown when available. */
@@ -737,11 +745,42 @@ function makeForthProvider(context, symbolProvider) {
 
   return {
     async provideDefinition(document, position) {
-      const range = document.getWordRangeAtPosition(position, /[A-Za-z_.$][\w.$]*/);
-      if (!range) return;
-      const token = document.getText(range).toLowerCase();
-      const entry = await findTocEntry(document, token);
-      return entry?.location;
+      const words = await getWords(document);
+      if (words.size === 0) return undefined;
+      const lookupIndex = getLookupIndex(words);
+      const lookup = token => {
+        const key = token.toLowerCase();
+        return words.get(key) || lookupIndex.get(key);
+      };
+
+      // Forth words are whitespace-delimited and frequently consist of
+      // punctuation (e.g. `+`, `@`, `!`, `c@`, `>r`, `0=`, `[']`, `s"`).
+      // Fall back to a narrower token range if adjacent delimiters like `(` or
+      // `{` wrap a word without intervening whitespace.
+      const fullRange = document.getWordRangeAtPosition(position, /\S+/);
+      if (!fullRange) return undefined;
+      let range = fullRange;
+      let entry = lookup(document.getText(fullRange));
+
+      if (!entry) {
+        const innerRange = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
+        if (innerRange && !innerRange.isEqual(fullRange)) {
+          const innerEntry = lookup(document.getText(innerRange));
+          if (innerEntry) {
+            range = innerRange;
+            entry = innerEntry;
+          }
+        }
+      }
+
+      const location = entry?.location || entry?.tocLocation;
+      if (!location) return undefined;
+      return [{
+        originSelectionRange: range,
+        targetUri: location.uri,
+        targetRange: location.range,
+        targetSelectionRange: location.range
+      }];
     },
     async provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
@@ -819,6 +858,7 @@ function makeForthProvider(context, symbolProvider) {
         return item;
       });
     },
+    findTocEntry,
     getAllTocs,
     findNearestTocFile
   };
@@ -2644,6 +2684,512 @@ function makeWorkspaceSymbolProvider(forthProvider, macroStore) {
 }
 
 // =============================================================================
+// Assembly Go to Definition & Include Document Links
+// =============================================================================
+
+/**
+ * Checks whether `character` on a comment-stripped assembly line falls inside
+ * a single- or double-quoted string literal.
+ */
+function isPositionInAssemblyString(codeLine, character) {
+  let inDouble = false;
+  let inSingle = false;
+  for (let i = 0; i < character && i < codeLine.length; i += 1) {
+    const ch = codeLine[i];
+    if (inDouble) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') inDouble = false;
+    } else if (inSingle) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '\'') inSingle = false;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === '\'') {
+      inSingle = true;
+    }
+  }
+  return inDouble || inSingle;
+}
+
+/**
+ * Extracts a `.include "..."` (or `include "..."`) path and its inner quoted
+ * `vscode.Range` from one comment-stripped assembly source line.
+ */
+function parseAssemblyIncludeOnLine(codeLine, lineNumber) {
+  const trimmedRight = codeLine.trimEnd();
+  const trimmed = trimmedRight.trimStart();
+  if (!trimmed) return undefined;
+  let pos = trimmedRight.length - trimmed.length;
+  while (pos < trimmedRight.length) {
+    const labelMatch = trimmedRight.slice(pos).match(/^(?:[A-Za-z_.$][\w.$]*|\d+):[ \t]*/);
+    if (!labelMatch) break;
+    pos += labelMatch[0].length;
+  }
+  const rest = trimmedRight.slice(pos);
+  const match = rest.match(/^(\.?include[ \t]+)"([^"\r\n]+)"/i);
+  if (!match) return undefined;
+  const rawPath = match[2].trim();
+  if (!rawPath) return undefined;
+  const pathStartCol = pos + match[1].length + 1;
+  const pathEndCol = pathStartCol + match[2].length;
+  return {
+    rawPath,
+    range: new vscode.Range(lineNumber, pathStartCol, lineNumber, pathEndCol)
+  };
+}
+
+/** Returns true if `uri` exists on disk and is a regular file. */
+async function isExistingFile(uri) {
+  try {
+    const stat = await vscode.workspace.fs.stat(uri);
+    return (stat.type & vscode.FileType.File) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Returns true if `uri` exists on disk and is a directory. */
+async function isExistingDirectory(uri) {
+  try {
+    const stat = await vscode.workspace.fs.stat(uri);
+    return (stat.type & vscode.FileType.Directory) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Collects existing base search directories for resolving assembly `.include`
+ * paths: the document's directory, ancestor directories up to the workspace
+ * root, the architecture directory (`arm/` or `rv/`), `core/`, and any
+ * existing `build/` subdirectories along that path.
+ */
+async function collectAssemblySearchDirs(document, architecture) {
+  const candidates = [];
+  const seen = new Set();
+  const addCandidate = dir => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(resolved);
+  };
+
+  const archDirName = architecture === 'ARM' ? 'arm' : 'rv';
+  const buildDirs = [];
+  const isFileDoc = document?.uri?.scheme === 'file';
+  const workspaceFolder = document?.uri ? vscode.workspace.getWorkspaceFolder(document.uri) : undefined;
+  const rootPath = workspaceFolder?.uri.fsPath;
+
+  if (isFileDoc) {
+    const docDir = path.dirname(document.uri.fsPath);
+    let dir = docDir;
+    while (true) {
+      addCandidate(dir);
+      buildDirs.push(path.join(dir, 'build'));
+      if (rootPath && path.resolve(dir) === path.resolve(rootPath)) break;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      // Outside a workspace folder, stop after stepping above `arm/`, `rv/`, or `core/`.
+      if (!rootPath) {
+        const base = path.basename(dir).toLowerCase();
+        if (base === 'arm' || base === 'rv' || base === 'core') {
+          addCandidate(parent);
+          addCandidate(path.join(parent, archDirName));
+          addCandidate(path.join(parent, 'core'));
+          break;
+        }
+        if (candidates.length >= 4) break;
+      }
+      dir = parent;
+    }
+  }
+
+  if (rootPath) {
+    addCandidate(path.join(rootPath, archDirName));
+    addCandidate(path.join(rootPath, 'core'));
+    addCandidate(rootPath);
+  }
+  for (const buildDir of buildDirs) addCandidate(buildDir);
+
+  const checks = await Promise.all(
+    candidates.map(async dir => ((await isExistingDirectory(vscode.Uri.file(dir))) ? dir : undefined))
+  );
+  return checks.filter(Boolean);
+}
+
+/**
+ * Resolves a `.include "..."` path relative to `searchDirs`, falling back to a
+ * workspace-scoped file search that prefers the document's architecture and
+ * `core/` when an include lives in a `-I` subdirectory (such as `arm/mcu/...`).
+ */
+async function resolveAssemblyInclude(rawPath, document, architecture, searchDirs, cache) {
+  if (!rawPath) return undefined;
+  if (cache?.has(rawPath)) return cache.get(rawPath) || undefined;
+
+  const remember = uri => {
+    if (cache) cache.set(rawPath, uri || null);
+    return uri;
+  };
+
+  const normalized = rawPath.replace(/\\/g, '/');
+  if (path.isAbsolute(rawPath)) {
+    const absUri = vscode.Uri.file(rawPath);
+    return remember((await isExistingFile(absUri)) ? absUri : undefined);
+  }
+
+  for (const dir of searchDirs) {
+    const candidate = vscode.Uri.file(path.resolve(dir, normalized));
+    if (await isExistingFile(candidate)) return remember(candidate);
+  }
+
+  // Fallback for board/MCU `-I` include trees: search inside the workspace folder.
+  const workspaceFolder = document?.uri ? vscode.workspace.getWorkspaceFolder(document.uri) : undefined;
+  if (!workspaceFolder || normalized.includes('..') || normalized.startsWith('/') || /[*?[\]{}]/.test(normalized)) {
+    return remember(undefined);
+  }
+
+  let matches;
+  try {
+    matches = await vscode.workspace.findFiles(
+      new vscode.RelativePattern(workspaceFolder, `**/${normalized}`),
+      '**/{.git,node_modules}/**',
+      20
+    );
+  } catch {
+    return remember(undefined);
+  }
+  if (!matches || matches.length === 0) return remember(undefined);
+
+  const ownArchSeg = architecture === 'ARM' ? '/arm/' : '/rv/';
+  const otherArchSeg = architecture === 'ARM' ? '/rv/' : '/arm/';
+  const docDir = document.uri.scheme === 'file' ? path.dirname(document.uri.fsPath) : workspaceFolder.uri.fsPath;
+  const archRank = uri => {
+    const p = uri.fsPath.replace(/\\/g, '/').toLowerCase();
+    if (p.includes(ownArchSeg)) return 0;
+    if (p.includes('/core/')) return 1;
+    if (!p.includes(otherArchSeg)) return 2;
+    return 3;
+  };
+  const upSteps = uri => {
+    const rel = path.relative(docDir, uri.fsPath).replace(/\\/g, '/');
+    return (rel.match(/(?:^|\/)\.\.(?=\/|$)/g) || []).length;
+  };
+
+  matches.sort((a, b) =>
+    archRank(a) - archRank(b)
+    || upSteps(a) - upSteps(b)
+    || a.fsPath.length - b.fsPath.length
+    || a.fsPath.localeCompare(b.fsPath)
+  );
+  return remember(matches[0]);
+}
+
+/**
+ * Scans an assembly document (skipping comments and string literals) and
+ * indexes file-local definitions for Go to Definition:
+ * - `.macro` definitions (case-insensitive) and `.macro ... .endm` line scopes
+ * - GNU numeric local labels (`1:`, `2:`, ...) with macro scope tracking
+ * - Named labels (`loop:`, `.Ldone:`)
+ * - `.equ`, `.equiv`, `.eqv`, `.set`, `NAME = expr`, and ARM `NAME .req reg`
+ */
+function parseAssemblyLocalDefinitions(document, architecture) {
+  const localMacros = new Map();
+  const numericLabels = new Map();
+  const namedLabels = new Map();
+  const constants = new Map();
+  const lineMacroScope = new Array(document.lineCount).fill(-1);
+
+  const addEntry = (map, key, value) => {
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(value);
+  };
+
+  let inBlockComment = false;
+  let activeMacroDepth = 0;
+  let currentMacroScopeId = -1;
+  let nextMacroScopeId = 0;
+
+  for (let lineNumber = 0; lineNumber < document.lineCount; lineNumber += 1) {
+    const rawLine = document.lineAt(lineNumber).text;
+    const stripped = stripAssemblyLineComments(rawLine, inBlockComment, architecture);
+    inBlockComment = stripped.inBlockComment;
+    const trimmedRight = stripped.code.trimEnd();
+    const trimmed = trimmedRight.trimStart();
+
+    lineMacroScope[lineNumber] = currentMacroScopeId;
+    if (!trimmed) continue;
+
+    // Handle `.macro` / `.endm` nesting and record file-local `.macro` names.
+    const macroDef = trimmedRight.match(/^([ \t]*)(\.macro)[ \t]+([A-Za-z_.$][\w.$]*)/i);
+    if (macroDef) {
+      const macroStartCol = macroDef[1].length;
+      const name = macroDef[3];
+      const nameStartCol = trimmedRight.indexOf(name, macroStartCol + macroDef[2].length);
+      addEntry(
+        localMacros,
+        name.toLowerCase(),
+        new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + name.length)
+      );
+      if (activeMacroDepth === 0) {
+        currentMacroScopeId = nextMacroScopeId;
+        nextMacroScopeId += 1;
+      }
+      activeMacroDepth += 1;
+      lineMacroScope[lineNumber] = currentMacroScopeId;
+      continue;
+    }
+    if (/^\.endm\b/i.test(trimmed)) {
+      if (activeMacroDepth > 0) {
+        activeMacroDepth -= 1;
+        if (activeMacroDepth === 0) currentMacroScopeId = -1;
+      }
+      continue;
+    }
+
+    const scopeId = currentMacroScopeId;
+    let pos = trimmedRight.length - trimmed.length;
+    while (pos < trimmedRight.length) {
+      const labelMatch = trimmedRight.slice(pos).match(/^([A-Za-z_.$][\w.$]*|\d+):/);
+      if (!labelMatch) break;
+      const labelName = labelMatch[1];
+      const startCol = pos;
+      const endCol = pos + labelName.length;
+      const range = new vscode.Range(lineNumber, startCol, lineNumber, endCol);
+      if (/^\d+$/.test(labelName)) {
+        addEntry(numericLabels, labelName, { line: lineNumber, startCol, endCol, range, macroScopeId: scopeId });
+      } else {
+        addEntry(namedLabels, labelName, { range, macroScopeId: scopeId });
+      }
+      pos = endCol + 1;
+      while (pos < trimmedRight.length && (trimmedRight[pos] === ' ' || trimmedRight[pos] === '\t')) pos += 1;
+    }
+
+    const rest = trimmedRight.slice(pos);
+    if (!rest) continue;
+
+    // `.equ`, `.equiv`, `.eqv`, `.set` constant definitions.
+    const equMatch = rest.match(/^(\.?(?:equ|equiv|eqv|set))[ \t]+([A-Za-z_.$][\w.$]*)[ \t]*,/i);
+    if (equMatch) {
+      const name = equMatch[2];
+      const nameStartCol = pos + rest.indexOf(name, equMatch[1].length);
+      addEntry(constants, name, {
+        range: new vscode.Range(lineNumber, nameStartCol, lineNumber, nameStartCol + name.length),
+        macroScopeId: scopeId
+      });
+      continue;
+    }
+
+    // ARM register alias directive (`NAME .req rN`).
+    if (architecture === 'ARM') {
+      const reqMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]+\.req\b/i);
+      if (reqMatch) {
+        const name = reqMatch[1];
+        addEntry(constants, name, {
+          range: new vscode.Range(lineNumber, pos, lineNumber, pos + name.length),
+          macroScopeId: scopeId
+        });
+        continue;
+      }
+    }
+
+    // GAS symbol assignment (`NAME = expr`), excluding location-counter updates (`. = ...`).
+    const assignMatch = rest.match(/^([A-Za-z_.$][\w.$]*)[ \t]*=(?!=)/);
+    if (assignMatch && assignMatch[1] !== '.') {
+      const name = assignMatch[1];
+      addEntry(constants, name, {
+        range: new vscode.Range(lineNumber, pos, lineNumber, pos + name.length),
+        macroScopeId: scopeId
+      });
+    }
+  }
+
+  return { localMacros, numericLabels, namedLabels, constants, lineMacroScope };
+}
+
+/**
+ * Selects local definition entries visible from `scopeId`: when inside a
+ * `.macro`, prefers definitions in that same macro and falls back to top-level
+ * definitions; outside a `.macro`, returns only top-level definitions.
+ */
+function filterScopedAssemblyDefs(entries, scopeId) {
+  if (!entries || entries.length === 0) return [];
+  if (scopeId >= 0) {
+    const inMacro = entries.filter(e => e.macroScopeId === scopeId);
+    if (inMacro.length > 0) return inMacro;
+  }
+  return entries.filter(e => e.macroScopeId === -1);
+}
+
+/**
+ * Creates a VS Code DefinitionProvider for ARM or RISC-V assembly files.
+ * Resolves:
+ * - `.include "..."` file targets
+ * - `.macro` definitions (file-local and workspace `macros.inc`)
+ * - GNU numeric local labels (`1f` / `1b`)
+ * - File-local named labels and `.equ`/`.equiv`/`.eqv`/`.set`/`=`/ARM `.req`
+ * - Forth dictionary words and generated labels (`XT_*`, `VE_*`, `PFA_*`) from `amforth.toc`
+ */
+function makeAssemblyDefinitionProvider(architecture, forthProvider, macroProvider) {
+  const toLink = (originRange, uri, targetRange) => ({
+    originSelectionRange: originRange,
+    targetUri: uri,
+    targetRange,
+    targetSelectionRange: targetRange
+  });
+
+  return {
+    async provideDefinition(document, position) {
+      const inBlockBefore = isInsidePrecedingBlockComment(document, position.line, architecture);
+      const rawLine = document.lineAt(position.line).text;
+      const stripped = stripAssemblyLineComments(rawLine, inBlockBefore, architecture);
+
+      // 1. `.include "..."` path under cursor opens the included assembly file.
+      const includeInfo = parseAssemblyIncludeOnLine(stripped.code, position.line);
+      if (includeInfo && includeInfo.range.contains(position)) {
+        const searchDirs = await collectAssemblySearchDirs(document, architecture);
+        const targetUri = await resolveAssemblyInclude(includeInfo.rawPath, document, architecture, searchDirs);
+        if (!targetUri) return undefined;
+        const startPos = new vscode.Position(0, 0);
+        return [toLink(includeInfo.range, targetUri, new vscode.Range(startPos, startPos))];
+      }
+
+      // Skip string literals and comments.
+      if (isPositionInAssemblyString(stripped.code, position.character)) return undefined;
+
+      const range = document.getWordRangeAtPosition(position, /[A-Za-z0-9_.$]+/);
+      if (!range) return undefined;
+      const token = document.getText(range);
+      if (stripped.code.slice(range.start.character, range.end.character) !== token) return undefined;
+      // Ignore GAS macro parameter substitutions (`\param`).
+      if (range.start.character > 0 && stripped.code[range.start.character - 1] === '\\') return undefined;
+
+      // Determine statement position (head vs operand) after stripping any leading labels.
+      let prefix = stripped.code.slice(0, range.start.character).trimStart();
+      let labelPrefix;
+      while ((labelPrefix = prefix.match(/^(?:[A-Za-z_.$][\w.$]*|\d+):[ \t]*/))) {
+        prefix = prefix.slice(labelPrefix[0].length);
+      }
+      const afterToken = stripped.code.slice(range.end.character);
+      const isLabelDef = afterToken.startsWith(':');
+      const isAssignmentOrReq = /^[ \t]*(?:=(?!=)|\.req\b)/i.test(afterToken);
+      const isStatementHead = prefix.length === 0 && !isLabelDef && !isAssignmentOrReq;
+      const isMacroDirectiveArg = /^\.(?:macro|purgem)[ \t]+$/i.test(prefix);
+
+      // 2. Macro invocations at statement head (and `.macro`/`.purgem` names):
+      //    resolve only against file-local `.macro` and workspace `macros.inc`,
+      //    preventing instructions like `bl`, `and`, `or`, or `xor` from jumping
+      //    to same-named Forth words in `amforth.toc`.
+      if (isStatementHead || isMacroDirectiveArg) {
+        const tokenLower = token.toLowerCase();
+        const localDefs = parseAssemblyLocalDefinitions(document, architecture);
+        const localMacroRanges = localDefs.localMacros.get(tokenLower);
+        if (localMacroRanges && localMacroRanges.length > 0) {
+          return localMacroRanges.map(targetRange => toLink(range, document.uri, targetRange));
+        }
+        const workspaceMacro = (await macroProvider.getMacros()).get(tokenLower);
+        if (workspaceMacro?.location) {
+          return [toLink(range, workspaceMacro.location.uri, workspaceMacro.location.range)];
+        }
+        return undefined;
+      }
+
+      // 3. GNU numeric local label references (`1f`, `1b`, `2f`, `2b`, ...).
+      const numLabelRef = token.match(/^(\d+)([fb])$/);
+      if (numLabelRef) {
+        const [, digits, direction] = numLabelRef;
+        const localDefs = parseAssemblyLocalDefinitions(document, architecture);
+        const scopeId = localDefs.lineMacroScope[position.line] ?? -1;
+        const candidates = (localDefs.numericLabels.get(digits) || []).filter(entry => entry.macroScopeId === scopeId);
+        let match;
+        if (direction === 'b') {
+          for (let i = candidates.length - 1; i >= 0; i -= 1) {
+            const entry = candidates[i];
+            if (entry.line < range.start.line || (entry.line === range.start.line && entry.endCol <= range.start.character)) {
+              match = entry;
+              break;
+            }
+          }
+        } else {
+          for (let i = 0; i < candidates.length; i += 1) {
+            const entry = candidates[i];
+            if (entry.line > range.end.line || (entry.line === range.end.line && entry.startCol >= range.end.character)) {
+              match = entry;
+              break;
+            }
+          }
+        }
+        return match ? [toLink(range, document.uri, match.range)] : undefined;
+      }
+
+      if (!/^[A-Za-z_.$][\w.$]*$/.test(token)) return undefined;
+
+      // 4. File-local named labels and `.equ`/`.equiv`/`.eqv`/`.set`/`=`/ARM `.req`.
+      const localDefs = parseAssemblyLocalDefinitions(document, architecture);
+      const scopeId = localDefs.lineMacroScope[position.line] ?? -1;
+      const localLabels = filterScopedAssemblyDefs(localDefs.namedLabels.get(token), scopeId);
+      if (localLabels.length > 0) {
+        return localLabels.map(entry => toLink(range, document.uri, entry.range));
+      }
+      const localConstants = filterScopedAssemblyDefs(localDefs.constants.get(token), scopeId);
+      if (localConstants.length > 0) {
+        return localConstants.map(entry => toLink(range, document.uri, entry.range));
+      }
+
+      // 5. Forth dictionary words and generated assembly labels (`XT_*`, `VE_*`, `PFA_*`) via `amforth.toc`.
+      const tocEntry = await forthProvider.findTocEntry(document, token);
+      const tocLocation = tocEntry?.location || tocEntry?.tocLocation;
+      if (tocLocation) {
+        return [toLink(range, tocLocation.uri, tocLocation.range)];
+      }
+      return undefined;
+    }
+  };
+}
+
+/**
+ * Creates a VS Code DocumentLinkProvider for ARM or RISC-V assembly files that
+ * turns `.include "..."` paths into clickable links pointing to the resolved
+ * include file.
+ */
+function makeAssemblyDocumentLinkProvider(architecture) {
+  return {
+    async provideDocumentLinks(document, token) {
+      const includes = [];
+      let inBlockComment = false;
+      for (let lineNumber = 0; lineNumber < document.lineCount; lineNumber += 1) {
+        const rawLine = document.lineAt(lineNumber).text;
+        const stripped = stripAssemblyLineComments(rawLine, inBlockComment, architecture);
+        inBlockComment = stripped.inBlockComment;
+        const parsed = parseAssemblyIncludeOnLine(stripped.code, lineNumber);
+        if (parsed) includes.push(parsed);
+      }
+      if (includes.length === 0 || token?.isCancellationRequested) return [];
+
+      const searchDirs = await collectAssemblySearchDirs(document, architecture);
+      if (token?.isCancellationRequested) return [];
+
+      const cache = new Map();
+      const includeFolder = (vscode.workspace.workspaceFolders?.length || 0) > 1;
+      const links = [];
+      for (const { rawPath, range } of includes) {
+        if (token?.isCancellationRequested) return [];
+        const targetUri = await resolveAssemblyInclude(rawPath, document, architecture, searchDirs, cache);
+        if (!targetUri) continue;
+        const link = new vscode.DocumentLink(range, targetUri);
+        link.tooltip = `Open ${vscode.workspace.asRelativePath(targetUri, includeFolder)}`;
+        links.push(link);
+      }
+      return links;
+    }
+  };
+}
+
+// =============================================================================
 // Editor Visual Aids: RISC-V Register Inlay Hints & Forth Pass-Through Styling
 // =============================================================================
 
@@ -2821,12 +3367,18 @@ function activate(context) {
   const armDocumentSymbols = makeAssemblyDocumentSymbolProvider('ARM', armMacros);
   const rvDocumentSymbols = makeAssemblyDocumentSymbolProvider('RISC-V', rvMacros);
   const workspaceSymbols = makeWorkspaceSymbolProvider(forthProvider, macroStore);
+  const armDefinitions = makeAssemblyDefinitionProvider('ARM', forthProvider, armMacros);
+  const rvDefinitions = makeAssemblyDefinitionProvider('RISC-V', forthProvider, rvMacros);
+  const armDocumentLinks = makeAssemblyDocumentLinkProvider('ARM');
+  const rvDocumentLinks = makeAssemblyDocumentLinkProvider('RISC-V');
   const signatureHelpMetadata = { triggerCharacters: [' ', '\t', ','], retriggerCharacters: [' ', '\t', ','] };
   context.subscriptions.push(
     vscode.languages.registerWorkspaceSymbolProvider(workspaceSymbols),
     vscode.languages.registerDocumentSymbolProvider('amforth-forth', forthDocumentSymbols),
     vscode.languages.registerDocumentSymbolProvider('amforth-arm-asm', armDocumentSymbols),
     vscode.languages.registerDocumentSymbolProvider('amforth-rv-asm', rvDocumentSymbols),
+    vscode.languages.registerDocumentLinkProvider('amforth-arm-asm', armDocumentLinks),
+    vscode.languages.registerDocumentLinkProvider('amforth-rv-asm', rvDocumentLinks),
     vscode.languages.registerSignatureHelpProvider('amforth-arm-asm', armSignatureHelp, signatureHelpMetadata),
     vscode.languages.registerSignatureHelpProvider('amforth-rv-asm', rvSignatureHelp, signatureHelpMetadata),
     vscode.languages.registerHoverProvider('amforth-arm-asm', armMacros),
@@ -2848,8 +3400,8 @@ function activate(context) {
     vscode.languages.registerInlayHintsProvider('amforth-rv-asm', makeRvForthRegisterInlayProvider(rvData)),
     vscode.languages.registerHoverProvider('amforth-forth', forthProvider),
     vscode.languages.registerDefinitionProvider('amforth-forth', forthProvider),
-    vscode.languages.registerDefinitionProvider('amforth-arm-asm', forthProvider),
-    vscode.languages.registerDefinitionProvider('amforth-rv-asm', forthProvider),
+    vscode.languages.registerDefinitionProvider('amforth-arm-asm', armDefinitions),
+    vscode.languages.registerDefinitionProvider('amforth-rv-asm', rvDefinitions),
     vscode.languages.registerCompletionItemProvider(
       'amforth-forth',
       forthProvider,

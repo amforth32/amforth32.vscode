@@ -80,9 +80,14 @@ Press **Ctrl+T** / **Cmd+T** (**Go to Symbol in Workspace**) to search across wo
 * **Assembler macros** (`macros.inc`): Matches `.macro` definitions across `core/`, `arm/`, and `rv/` macro includes, showing parameters and file paths and jumping directly to each `.macro` declaration.
 
 
-## Go to Definition
+## Go to Definition & Document Links
 
-Press **F12** or use **Ctrl/Cmd-click** on Forth words and generated dictionary labels in Forth or assembly files. The extension resolves dictionary names and generated labels such as `XT_`, `VE_`, `PFA_`, and `_` forms to the source location recorded in the TOC.
+Press **F12** or use **Ctrl/Cmd-click** in Forth and ARM/RISC-V assembly files to jump to definitions and open included files:
+
+* **Forth words & dictionary labels**: Resolves Forth words—including punctuation words such as `+`, `@`, `!`, `c@`, `>r`, `0=`, `[']`, and `s"`—as well as generated assembler labels (`XT_`, `VE_`, `PFA_`, and `_` forms) to the source location recorded in `amforth.toc`.
+* **Assembler macros**: Jumps from macro invocations (such as `CODEWORD`, `COLON`, `CONSTANT`, or `NEXT`) directly to their `.macro` declaration in the current file or workspace `macros.inc`.
+* **File-local assembly labels & constants**: Jumps to named labels (including `.L` local labels), GNU numeric local labels (`1f` / `1b`, respecting `.macro` scopes), and `.equ` / `.equiv` / `.eqv` / `.set` / `=` (plus ARM `.req`) definitions in the current file.
+* **Assembly `.include` links**: Turns `.include "..."` paths in ARM and RISC-V assembly files into clickable document links (and F12 targets), resolving relative to the current file, ancestor directories, architecture (`arm/` or `rv/`), `core/`, and workspace include trees.
 
 ![Hover Forth](doc/img/hover-forth.png)
 
@@ -110,7 +115,8 @@ Syntax coloring is handled by the TextMate grammars in `syntaxes/`: `arm.tmLangu
 Editor intelligence is registered in `extension.js` as language providers:
 
 * Architecture-specific assembly reference tables are stored as plain-text files under `data/` (`data/common.txt`, `data/arm.txt`, and `data/riscv.txt`), aligned with [arm-cortex-m-refcard.html](doc/arm-cortex-m-refcard.html) and [rv32im-refcard.html](doc/rv32im-refcard.html), and loaded at runtime to power instruction, register, CSR, condition, and directive hover, completion, and signature help.
-* Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup. The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, signature help, and hover.
+* Shared Forth dictionary providers parse TOC entries for completion, hover, and definition lookup (including punctuation words). The symbol provider reads generated symbol tables, while architecture-specific macro providers scan `macros.inc` files for highlighting, completion, signature help, hover, and Go to Definition.
+* Assembly definition and document link providers resolve file-local labels (including GNU numeric local labels `1f`/`1b`), `.equ`/`.equiv`/`.eqv`/`.set`/`=`/ARM `.req` constants, local and `macros.inc` macros, `amforth.toc` dictionary entries, and clickable `.include "..."` paths.
 * Document symbol providers power the Outline view, Breadcrumbs, and in-editor symbol navigation for Forth definitions and ARM/RISC-V labels, macros, constants, and AmForth dictionary headers.
 * A workspace symbol provider (`Ctrl+T` / `Cmd+T`) indexes cached `amforth.toc` words (and their associated assembler symbols) alongside `macros.inc` macro definitions across the workspace.
 * An inlay-hint provider annotates RISC-V registers used by the Forth engine. TextMate grammars do static lexical highlighting; macro names are added with semantic tokens at runtime.

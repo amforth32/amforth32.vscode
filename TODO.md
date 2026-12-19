@@ -11,7 +11,7 @@ Potential VS Code IntelliSense and editor-intelligence additions for `amforth-ar
   - **Assembly**: List labels, `.macro` definitions, `.equ`/`.set` constants, and AmForth dictionary macros (`CODEWORD`, `COLON`, etc.).
 - [x] **3. Workspace Symbol Search** (`registerWorkspaceSymbolProvider`)
   - Enable `Ctrl+T` / `Cmd+T` lookup across `amforth.toc` words, `macros.inc` macros, and `amforth.sym` symbols.
-- [ ] **4. Expanded Go to Definition & Document Links** (`registerDefinitionProvider`, `registerDocumentLinkProvider`)
+- [x] **4. Expanded Go to Definition & Document Links** (`registerDefinitionProvider`, `registerDocumentLinkProvider`)
   - Support punctuation Forth words in Go to Definition (e.g., `+`, `@`, `!`, `c@`, `>r`, `0=`).
   - Jump to `.macro` definitions in `macros.inc`.
   - Jump to file-local assembly labels (including GNU numeric local labels `1f` / `1b`) and `.equ`/`.set` definitions.
