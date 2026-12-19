@@ -19,33 +19,30 @@ Potential VS Code IntelliSense and editor-intelligence additions for `amforth-ar
 - [x] **5. Live Buffer Awareness (Before Rebuild)**
   - Parse definitions in the currently open Forth file (`:`, `constant`, `variable`, `value`, `user`, `create`) for immediate completion, hover, and Go to Definition before rebuilding `amforth.toc`.
   - Parse local `.equ`, `.set`, and `.macro` definitions in the current assembly buffer before rebuilding `amforth.sym`.
-- [ ] **6. Richer Inlay Hints** (`registerInlayHintsProvider`)
-  - Annotate `.word XT_...` entries in assembly colon definitions with the Forth word name and stack effect from `amforth.toc`.
-- [ ] **7. Richer Hover Information**
+- [ ] **6. Richer Hover Information**
   - Numeric base conversion on hover for hex (`0x...`, `$...`), binary (`0b...`), and decimal literals (hex / dec / bin / printable ASCII).
-  - Macro body preview and source location on hover for `macros.inc` macros.
   - Architecture details: ARM branch condition flag explanations (`bhi` → `C=1 && Z=0`) and RISC-V CSR descriptions/addresses (`mstatus`, `mtvec`, `mcause`, `mepc`, etc.).
 
 ## Navigation, Refactoring & Structural Editing
 
-- [ ] **8. Document Highlight** (`registerDocumentHighlightProvider`)
+- [ ] **7. Document Highlight** (`registerDocumentHighlightProvider`)
   - Highlight all occurrences of the symbol, label, Forth word, or register under the cursor within the current file, including cross-highlighting native registers with their Forth alias (`s3` ↔ `TOS`, `r7` ↔ `TOS`).
-- [ ] **9. Find All References** (`registerReferenceProvider`)
+- [ ] **8. Find All References** (`registerReferenceProvider`)
   - Find all uses of a Forth word across Forth sources and its generated `XT_`/`PFA_`/`VE_` references in assembly, as well as references to assembly labels and macros.
-- [ ] **10. File-Local Rename** (`registerRenameProvider`)
+- [ ] **9. File-Local Rename** (`registerRenameProvider`)
   - Safe `F2` rename for local assembly labels and `.equ`/`.set` symbols within the current file.
-- [ ] **11. Folding Ranges** (`registerFoldingRangeProvider`)
+- [ ] **10. Folding Ranges** (`registerFoldingRangeProvider`)
   - **Forth**: Fold `: ... ;` definitions, multi-line `( ... )` comments, and `{ ... }` / `{{ ... }}` pass-through blocks.
   - **Assembly**: Fold `.macro ... .endm`, `.if ... .endif`, and `CODEWORD`/`COLON` blocks.
 
 ## Diagnostics, Code Actions & Snippets
 
-- [ ] **12. Lightweight Static Diagnostics** (`createDiagnosticCollection`)
+- [ ] **11. Lightweight Static Diagnostics** (`createDiagnosticCollection`)
   - **Forth**: Unclosed `:` without `;`, unbalanced control structures (`if`/`then`, `begin`/`until|again|repeat`, `do`/`loop|+loop`, `case`/`endcase`), unclosed `(` comments or strings, and `symbol <name>` references missing from `amforth.sym`.
   - **Assembly**: Branches to undefined local labels (including missing numeric labels for `1f`/`1b`), operand count mismatches for known instructions/macros, unresolved `.include` targets, and optional warnings for clobbering reserved Forth engine registers.
-- [ ] **13. Code Actions / Quick Fixes** (`registerCodeActionProvider`)
+- [ ] **12. Code Actions / Quick Fixes** (`registerCodeActionProvider`)
   - Swap between native register and Forth alias (`s3` ↔ `TOS`, `r7` ↔ `TOS`).
   - Insert a `( -- )` stack-effect comment template on `: word` definitions.
   - Convert between Forth word names and `XT_...` labels in assembly.
-- [ ] **14. Code Snippets** (`contributes.snippets`)
+- [ ] **13. Code Snippets** (`contributes.snippets`)
   - Boilerplate snippets for `CODEWORD`, `COLON`, `CONSTANT`, `.macro ... .endm`, and Forth `: name ( -- ) ... ;` and control-flow structures.

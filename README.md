@@ -56,7 +56,7 @@ Signature help triggers in ARM and RISC-V assembly as you type spaces and commas
 The extension reads generated workspace data when present:
 
 * Forth dictionary entries come from the nearest `amforth.toc` at or above the source file, without searching above that VS Code workspace folder. Sources with no nearby TOC use the first alphabetically located TOC in the workspace as a fallback. 
-* Assembler symbols come from the nearest `amforth.sym` at or above the source file. They provide hover details and operand completions. In Forth, symbols can be completed and hovered after the special `symbol` word.
+* Assembler symbols come from the nearest `amforth.sym` at or above the source file (falling back to workspace symbol files for shared sources such as `core/words/`). They provide hover details and operand completions. In Forth, symbols can be completed and hovered after the special `symbol` word.
 * Macros are discovered from `macros.inc` files in the workspace.
 
 Hover shows instruction descriptions and formats, directive syntax and help, Forth register mappings, macro declarations and comments, assembler symbol details, or Forth dictionary information as applicable.

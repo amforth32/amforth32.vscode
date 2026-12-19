@@ -392,11 +392,13 @@ function parseForthToc(contents, tocUri) {
   const lines = contents.split(/\r?\n/);
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber += 1) {
     const originalLine = lines[lineNumber];
-    const escapedDef = originalLine.match(/^\s*[A-Za-z_]+\s+"((?:\\.|[^"\\\s])*)"/);
-    const definition = escapedDef || originalLine.match(/^\s*[A-Za-z_]+\s+"([^"]+)"/);
+    const escapedDef = originalLine.match(/^\s*([A-Za-z_]+)\s+"((?:\\.|[^"\\\s])*)"/);
+    const quotedDef = escapedDef || originalLine.match(/^\s*([A-Za-z_]+)\s+"([^"]*)"/);
+    const unquotedDef = !quotedDef
+      ? originalLine.match(/^\s*(NONAME|HEADLESS|NO(?:CODE|COLON|IMMED|CON|VAR|DVAR|NVAR|VAL|PVAL|DATA))\s+([A-Za-z_.$][\w.$]*)/i)
+      : undefined;
+    const definition = quotedDef || unquotedDef;
     if (!definition) continue;
-    const rawWord = definition[1];
-    const word = escapedDef ? unescapeAsmString(rawWord) : rawWord;
 
     // Extract optional trailing `@ path:line[:column]` source location and resolve it
     // against the workspace folder so F12 navigation opens the original source file.
@@ -424,33 +426,61 @@ function parseForthToc(contents, tocUri) {
       }
     }
 
-    // Parse inline `/* ... */` or `# ...` comments into an optional leading `( ... )`
-    // stack-effect signature plus trailing prose description, then deduplicate by completeness.
-    const blockComment = line.match(/\/\*\s*(.*?)\s*\*\//);
-    const hashComment = blockComment ? undefined : line.match(/\s#\s*(.*)$/);
-    const comment = blockComment ? blockComment[1].trim() : hashComment ? hashComment[1].trim() : '';
+    const type = definition[1].toUpperCase();
+    const rawWord = quotedDef ? definition[2] : '';
+    const word = quotedDef ? (escapedDef ? unescapeAsmString(rawWord) : rawWord) : '';
+
+    // Parse inline `/* ... */`, `# ...`, `// ...`, `; ...`, or `@ ...` comments
+    // after the word/symbol token into an optional `( ... )` stack-effect
+    // signature plus trailing prose description.
+    const afterHead = line.slice(definition[0].length);
+    const blockComment = afterHead.match(/\/\*\s*(.*?)\s*\*\//);
+    const lineComment = blockComment ? undefined : afterHead.match(/\s(?:#|\/\/|;|@)\s*(.*)$/);
+    const comment = blockComment ? blockComment[1].trim() : lineComment ? lineComment[1].trim() : '';
     const signatureMatch = comment.match(/^((?:\([^)]*\)\s*)+)(.*)$/);
     const signature = signatureMatch ? signatureMatch[1].trim() : '';
     const description = signatureMatch ? signatureMatch[2].trim() : comment;
-    // Extract the assembler symbol after the quoted Forth word (and before any
-    // comments or `@ path:line`) so punctuation words like `,` or `c,` do not
-    // confuse the comma separator.
-    const afterWord = line.slice(definition[0].length)
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\s#.*$/, '');
-    const symbol = afterWord.match(/^\s*,\s*([^\s,@]+)/)?.[1]
-      || afterWord.match(/^\s+([A-Za-z_.$][\w.$]*)/)?.[1];
-    const wordCol = originalLine.indexOf(`"${rawWord}"`);
-    const tocLocation = tocUri
-      ? new vscode.Location(
-        tocUri,
-        wordCol >= 0
-          ? new vscode.Range(lineNumber, wordCol + 1, lineNumber, wordCol + 1 + rawWord.length)
-          : new vscode.Position(lineNumber, 0)
-      )
-      : undefined;
-    const entry = { word, symbol, location, tocLocation, tocUri, type: originalLine.match(/^\s*([A-Za-z_]+)/)?.[1]?.toUpperCase() || '', signature, description };
-    const key = word.toLowerCase();
+
+    // Extract the assembler symbol after the quoted Forth word (or directly from
+    // an unquoted headless definition) so punctuation words like `,` or `c,` do
+    // not confuse the comma separator.
+    let symbol;
+    if (unquotedDef) {
+      symbol = unquotedDef[2];
+    } else {
+      const afterWord = afterHead
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(?:\/\/|;|\s#|\s@).*$/, '');
+      symbol = afterWord.match(/^\s*,\s*([^\s,@;]+)/)?.[1]
+        || afterWord.match(/^\s+([A-Za-z_.$][\w.$]*)/)?.[1];
+    }
+
+    const isHeadless = !word;
+    if (isHeadless && !symbol) continue;
+
+    let tocLocation;
+    if (tocUri) {
+      if (quotedDef && rawWord) {
+        const wordCol = originalLine.indexOf(`"${rawWord}"`);
+        tocLocation = new vscode.Location(
+          tocUri,
+          wordCol >= 0
+            ? new vscode.Range(lineNumber, wordCol + 1, lineNumber, wordCol + 1 + rawWord.length)
+            : new vscode.Position(lineNumber, 0)
+        );
+      } else if (symbol) {
+        const symCol = originalLine.indexOf(symbol, definition[1].length);
+        tocLocation = new vscode.Location(
+          tocUri,
+          symCol >= 0
+            ? new vscode.Range(lineNumber, symCol, lineNumber, symCol + symbol.length)
+            : new vscode.Position(lineNumber, 0)
+        );
+      }
+    }
+
+    const entry = { word, symbol, isHeadless, location, tocLocation, tocUri, type, signature, description };
+    const key = isHeadless ? `\0${symbol.toLowerCase()}` : word.toLowerCase();
     const previous = words.get(key);
     const completeness = value => Number(!!value.signature) + Number(!!value.description);
     if (!previous || completeness(entry) > completeness(previous)) words.set(key, entry);
@@ -459,73 +489,78 @@ function parseForthToc(contents, tocUri) {
 }
 
 /**
- * Parses GNU `objdump --syms` output from `build/amforth.sym` into a Map keyed
- * by lowercased symbol name (excluding section symbols starting with `.`),
- * storing address, flags, section, and size for each symbol.
+ * Parses GNU `objdump --syms` (or `nm`) output from `amforth.sym` into a Map
+ * keyed by lowercased symbol name (excluding section symbols starting with
+ * `.`), storing address, flags, section, and size for each symbol. Supports
+ * blank flag columns, multi-letter flags (e.g. `df`), visibility annotations
+ * (`.hidden`, `.internal`, `.protected`), and trailing whitespace.
  */
-function parseAmforthSymbols(contents) {
+function parseAmforthSymbols(contents, symUri) {
   const symbols = new Map();
   for (const line of contents.split(/\r?\n/)) {
-    // GNU objdump --syms: address, flags (one or more flag columns), section, size, name.
-    const match = line.match(/^(0x)?([0-9a-f]+)[ \t]+(\S+(?:[ \t]+\S+)*)[ \t]+(\S+)[ \t]+(0x)?([0-9a-f]+)[ \t]+(\S+)$/i);
-    if (!match || match[7].startsWith('.')) continue;
-    const [, addressPrefix, addressValue, rawFlags, section, sizePrefix, sizeValue, name] = match;
-    const flags = rawFlags.replace(/[ \t]+/g, ' ');
-    const address = `${addressPrefix || ''}${addressValue}`;
-    const size = `${sizePrefix || ''}${sizeValue}`;
-    symbols.set(name.toLowerCase(), { name, address, flags, section, size });
+    // GNU objdump --syms: address, optional flags, section, size, optional visibility, name.
+    const match = line.match(/^(0[xX])?([0-9a-fA-F]+)[ \t]+(?:([lgu!wCWIidDfFO]+(?:[ \t]+[lgu!wCWIidDfFO]+)*)[ \t]+)?(\S+)[ \t]+(0[xX])?([0-9a-fA-F]+)[ \t]+(?:\.(?:hidden|internal|protected)[ \t]+)?(\S+)[ \t]*$/);
+    if (match) {
+      const [, addressPrefix, addressValue, rawFlags, section, sizePrefix, sizeValue, name] = match;
+      if (name.startsWith('.')) continue;
+      const flags = rawFlags ? rawFlags.replace(/[ \t]+/g, ' ') : '';
+      const address = `${addressPrefix || ''}${addressValue}`;
+      const size = `${sizePrefix || ''}${sizeValue}`;
+      symbols.set(name.toLowerCase(), { name, address, flags, section, size, symUri });
+      continue;
+    }
+    // Fallback for GNU nm 3-column output: address, type, name.
+    const nmMatch = line.match(/^(0[xX])?([0-9a-fA-F]+)[ \t]+([A-Za-z?])[ \t]+(\S+)[ \t]*$/);
+    if (nmMatch) {
+      const [, addressPrefix, addressValue, type, name] = nmMatch;
+      if (name.startsWith('.')) continue;
+      const address = `${addressPrefix || ''}${addressValue}`;
+      symbols.set(name.toLowerCase(), { name, address, flags: type, section: '—', size: '0x0', symUri });
+    }
   }
   return symbols;
 }
 
 /**
- * Creates a cached, file-watcher-backed provider for generated `build/amforth.sym`
- * symbol tables. Exposes `provideHover` for assembly symbol metadata and
- * `getSymbols(document)` for sharing with completion and Forth providers.
+ * Creates a cached, file-watcher-backed provider for generated `amforth.sym`
+ * symbol tables. Prefers the nearest ancestor `build/amforth.sym` (or
+ * `amforth.sym`) within the workspace and falls back to workspace symbol files
+ * (preferring the active architecture) for shared sources such as `core/words/`.
  */
 function makeSymbolProvider(context) {
-  // Resolve generated symbols relative to each source file, so nested firmware
-  // trees can use their nearest build/amforth.sym independently.
-  const symGlob = '**/build/amforth.sym';
+  const symGlob = '**/[aA][mM][fF][oO][rR][tT][hH].[sS][yY][mM]';
   const cachedSymbols = new Map();
   const loading = new Map();
-  const invalidate = uri => {
-    if (!uri) return;
-    cachedSymbols.delete(uri.fsPath);
-    loading.delete(uri.fsPath);
+  const nearestSymCache = new Map();
+  let allSymFilesCache;
+  let allSymFilesLoading;
+  let symListVersion = 0;
+  const invalidate = (uri, invalidateFileList = false) => {
+    if (uri) {
+      cachedSymbols.delete(uri.fsPath);
+      loading.delete(uri.fsPath);
+    }
+    if (invalidateFileList) {
+      allSymFilesCache = undefined;
+      allSymFilesLoading = undefined;
+      symListVersion += 1;
+    }
+    nearestSymCache.clear();
   };
   const watcher = vscode.workspace.createFileSystemWatcher(symGlob);
-  watcher.onDidCreate(invalidate);
-  watcher.onDidChange(invalidate);
-  watcher.onDidDelete(invalidate);
+  watcher.onDidCreate(uri => invalidate(uri, true));
+  watcher.onDidChange(uri => invalidate(uri, false));
+  watcher.onDidDelete(uri => invalidate(uri, true));
   context.subscriptions.push(watcher);
 
-  /** Walks upward from `document`'s directory to find the nearest `build/amforth.sym`. */
-  async function findNearestSymbolsFile(document) {
-    if (!document?.uri || document.uri.scheme !== 'file') return undefined;
-    let directory = path.dirname(document.uri.fsPath);
-    while (true) {
-      const candidate = vscode.Uri.file(path.join(directory, 'build', 'amforth.sym'));
-      try {
-        await vscode.workspace.fs.stat(candidate);
-        return candidate;
-      } catch { /* Keep walking toward the workspace root. */ }
-      const parent = path.dirname(directory);
-      if (parent === directory) return undefined;
-      directory = parent;
-    }
-  }
-
-  /** Returns the parsed symbol Map for `document`'s nearest symbol file, sharing in-flight reads. */
-  async function getSymbols(document) {
-    const uri = await findNearestSymbolsFile(document);
-    if (!uri) return new Map();
+  /** Loads, parses, and caches one `amforth.sym` file, sharing in-flight reads. */
+  async function loadSymFile(uri) {
     const key = uri.fsPath;
     if (cachedSymbols.has(key)) return cachedSymbols.get(key);
     if (!loading.has(key)) {
       loading.set(key, vscode.workspace.fs.readFile(uri)
         .then(bytes => {
-          const symbols = parseAmforthSymbols(Buffer.from(bytes).toString('utf8'));
+          const symbols = parseAmforthSymbols(Buffer.from(bytes).toString('utf8'), uri);
           cachedSymbols.set(key, symbols);
           return symbols;
         })
@@ -535,19 +570,125 @@ function makeSymbolProvider(context) {
     return loading.get(key);
   }
 
+  /** Returns all workspace `amforth.sym` URIs (sorted and cached). */
+  async function getAllSymFiles() {
+    if (allSymFilesCache) return allSymFilesCache;
+    if (!allSymFilesLoading) {
+      const loadVersion = symListVersion;
+      allSymFilesLoading = vscode.workspace.findFiles(symGlob, '**/{.git,node_modules}/**')
+        .then(found => {
+          const sorted = found.sort((a, b) => a.fsPath.localeCompare(b.fsPath));
+          if (symListVersion === loadVersion) allSymFilesCache = sorted;
+          return sorted;
+        })
+        .catch(() => [])
+        .finally(() => {
+          if (symListVersion === loadVersion) allSymFilesLoading = undefined;
+        });
+    }
+    return allSymFilesLoading;
+  }
+
+  /** Ranks `amforth.sym` URIs to prefer the document's architecture when falling back. */
+  function orderSymFilesForDocument(files, document) {
+    const lang = document?.languageId;
+    const ownArch = lang === 'amforth-arm-asm' ? '/arm/' : lang === 'amforth-rv-asm' ? '/rv/' : '';
+    if (!ownArch || files.length <= 1) return files;
+    return [...files].sort((a, b) => {
+      const aMatch = a.fsPath.replace(/\\/g, '/').toLowerCase().includes(ownArch) ? 0 : 1;
+      const bMatch = b.fsPath.replace(/\\/g, '/').toLowerCase().includes(ownArch) ? 0 : 1;
+      return aMatch - bMatch || a.fsPath.localeCompare(b.fsPath);
+    });
+  }
+
+  /**
+   * Walks upward from `document`'s directory (bounded by the workspace folder)
+   * for `build/amforth.sym` or `amforth.sym`, falling back to workspace symbol
+   * files for shared sources outside any build tree.
+   */
+  async function findNearestSymbolsFile(document) {
+    if (!document?.uri || document.uri.scheme !== 'file') return undefined;
+    const startDirectory = path.dirname(document.uri.fsPath);
+    const cacheKey = `${startDirectory}\0${document.languageId || ''}`;
+    if (nearestSymCache.has(cacheKey)) return nearestSymCache.get(cacheKey) || undefined;
+    const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+    const boundary = workspaceFolder?.uri.fsPath;
+    let directory = startDirectory;
+    const visitedDirectories = [];
+    while (true) {
+      visitedDirectories.push(directory);
+      for (const relativePath of ['build/amforth.sym', 'build/amforth.SYM', 'amforth.sym', 'amforth.SYM']) {
+        const candidate = vscode.Uri.file(path.join(directory, relativePath));
+        try {
+          await vscode.workspace.fs.stat(candidate);
+          for (const visited of visitedDirectories) {
+            nearestSymCache.set(`${visited}\0${document.languageId || ''}`, candidate);
+          }
+          return candidate;
+        } catch { /* Keep walking toward the workspace root. */ }
+      }
+      if (directory === boundary) break;
+      const parent = path.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+    const ordered = orderSymFilesForDocument(await getAllSymFiles(), document);
+    const fallbackUri = ordered[0] || null;
+    for (const visited of visitedDirectories) {
+      nearestSymCache.set(`${visited}\0${document.languageId || ''}`, fallbackUri);
+    }
+    return fallbackUri || undefined;
+  }
+
+  /** Returns the parsed symbol Map for `document`'s nearest (or fallback) symbol file. */
+  async function getSymbols(document) {
+    const uri = await findNearestSymbolsFile(document);
+    if (!uri) return new Map();
+    return loadSymFile(uri);
+  }
+
+  /** Looks up one symbol in the nearest `amforth.sym`, falling back to other workspace symbol files on a miss. */
+  async function findSymbolEntry(document, token) {
+    const key = token.toLowerCase();
+    const primaryUri = await findNearestSymbolsFile(document);
+    if (primaryUri) {
+      const primary = await loadSymFile(primaryUri);
+      const hit = primary.get(key);
+      if (hit) return hit;
+    }
+    const allFiles = orderSymFilesForDocument(await getAllSymFiles(), document);
+    for (const uri of allFiles) {
+      if (primaryUri && uri.fsPath === primaryUri.fsPath) continue;
+      const hit = (await loadSymFile(uri)).get(key);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
   return {
     async provideHover(document, position) {
       const range = document.getWordRangeAtPosition(position, /[A-Za-z_.$][\w.$]*/);
       if (!range) return;
-      const entry = (await getSymbols(document)).get(document.getText(range).toLowerCase());
+      const entry = await findSymbolEntry(document, document.getText(range));
       if (!entry) return;
       const markdown = new vscode.MarkdownString();
       markdown.appendMarkdown(`**${entry.name}** · AmForth symbol`);
-      markdown.appendCodeblock(`Address: ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}\nSection: ${entry.section}\nSize: ${entry.size.startsWith('0x') ? entry.size : `0x${entry.size}`}\nFlags: ${entry.flags}`, 'text');
+      const details = [
+        `Address: ${entry.address.startsWith('0x') || entry.address.startsWith('0X') ? entry.address : `0x${entry.address}`}`,
+        `Section: ${entry.section}`,
+        `Size: ${entry.size.startsWith('0x') || entry.size.startsWith('0X') ? entry.size : `0x${entry.size}`}`
+      ];
+      if (entry.flags) details.push(`Flags: ${entry.flags}`);
+      markdown.appendCodeblock(details.join('\n'), 'text');
+      if (entry.symUri) {
+        const rel = vscode.workspace.asRelativePath(entry.symUri, false);
+        markdown.appendMarkdown(`\n\nSource: \`${rel}\``);
+      }
       markdown.isTrusted = false;
       return new vscode.Hover(markdown, range);
     },
-    getSymbols
+    getSymbols,
+    findSymbolEntry
   };
 }
 
@@ -561,7 +702,7 @@ function makeForthProvider(context, symbolProvider) {
   // Prefer the nearest generated TOC so board-specific files use their own
   // dictionary. If a shared source has no ancestor build directory, fall back
   // to one workspace TOC below; its shared-word locations are still useful.
-  const tocGlob = '**/amforth.toc';
+  const tocGlob = '**/[aA][mM][fF][oO][rR][tT][hH].[tT][oO][cC]';
   // Cache layout:
   // - cachedWords: TOC fsPath -> parsed word Map, reused by hover/completion/F12.
   // - loading: TOC fsPath -> in-flight read/parse Promise, shared by concurrent requests.
@@ -661,7 +802,7 @@ function makeForthProvider(context, symbolProvider) {
       visitedDirectories.push(directory);
       // In current builds the TOC sits in this directory's build/ folder.
       // Also accept a TOC directly beside the source tree for older layouts.
-      for (const relativePath of ['build/amforth.toc', 'amforth.toc']) {
+      for (const relativePath of ['build/amforth.toc', 'build/amforth.TOC', 'amforth.toc', 'amforth.TOC']) {
         const candidate = vscode.Uri.file(path.join(directory, relativePath));
         try {
           await vscode.workspace.fs.stat(candidate);
@@ -726,11 +867,26 @@ function makeForthProvider(context, symbolProvider) {
     return index;
   }
 
-  /** Resolves a Forth word or generated assembler label against a cached reverse index of the TOC. */
+  /**
+   * Resolves a Forth word or generated assembler label against the document's
+   * nearest `amforth.toc`, falling back across other cached workspace TOCs on
+   * a miss so shared sources (e.g. `core/words/*.s`) resolve words built in
+   * any target configuration.
+   */
   async function findTocEntry(document, token) {
-    const words = await getWords(document);
     const key = token.toLowerCase();
-    return words.get(key) || getLookupIndex(words).get(key);
+    const primaryWords = await getWords(document);
+    if (primaryWords.size > 0) {
+      const hit = primaryWords.get(key) || getLookupIndex(primaryWords).get(key);
+      if (hit) return hit;
+    }
+    const allTocs = await getAllTocs();
+    for (const toc of allTocs) {
+      if (toc.words === primaryWords || toc.words.size === 0) continue;
+      const hit = toc.words.get(key) || getLookupIndex(toc.words).get(key);
+      if (hit) return hit;
+    }
+    return undefined;
   }
 
   /** Appends a workspace-relative `Source: path:line` footer to hover markdown when available. */
@@ -747,34 +903,31 @@ function makeForthProvider(context, symbolProvider) {
 
   /**
    * Resolves a Forth token at `position` against live buffer definitions first
-   * (when `document` is a Forth file) and then `amforth.toc`, trying the full
-   * whitespace-delimited token before falling back to a delimiter-trimmed span.
+   * (when `document` is a Forth file) and then `amforth.toc` (preferring the
+   * nearest TOC and falling back to other workspace TOCs on a miss). Uses
+   * assembly identifier boundaries in `.s`/`.inc` files so comma-separated
+   * `.word XT_A, XT_B` entries resolve cleanly.
    */
   async function resolveForthTokenAt(document, position) {
     const isForthDoc = document.languageId === 'amforth-forth';
     const localDefs = isForthDoc ? parseForthDocument(document).definitions : undefined;
-    const words = await getWords(document);
-    const lookupIndex = words.size > 0 ? getLookupIndex(words) : undefined;
-
-    const lookup = token => {
-      const key = token.toLowerCase();
+    const lookup = async token => {
       if (localDefs) {
-        const local = selectActiveLocalDef(localDefs.get(key), position);
+        const local = selectActiveLocalDef(localDefs.get(token.toLowerCase()), position);
         if (local) return local;
       }
-      if (words.size > 0) return words.get(key) || lookupIndex.get(key);
-      return undefined;
+      return findTocEntry(document, token);
     };
 
-    const fullRange = document.getWordRangeAtPosition(position, isForthDoc ? /\S+/ : /[^\s()[\]{}"'`]+/);
+    const fullRange = document.getWordRangeAtPosition(position, isForthDoc ? /\S+/ : /[A-Za-z_.$][\w.$]*/);
     if (!fullRange) return undefined;
     let range = fullRange;
-    let entry = lookup(document.getText(fullRange));
+    let entry = await lookup(document.getText(fullRange));
 
     if (!entry && isForthDoc) {
       const innerRange = document.getWordRangeAtPosition(position, /[^\s()[\]{}"'`]+/);
       if (innerRange && !innerRange.isEqual(fullRange)) {
-        const innerEntry = lookup(document.getText(innerRange));
+        const innerEntry = await lookup(document.getText(innerRange));
         if (innerEntry) {
           range = innerRange;
           entry = innerEntry;
@@ -803,11 +956,17 @@ function makeForthProvider(context, symbolProvider) {
       if (symRange) {
         const beforeToken = document.lineAt(symRange.start.line).text.slice(0, symRange.start.character);
         if (/(?:^|\s)symbol\s+$/i.test(beforeToken)) {
-          const entry = (await symbolProvider.getSymbols(document)).get(document.getText(symRange).toLowerCase());
+          const entry = await symbolProvider.findSymbolEntry(document, document.getText(symRange));
           if (entry) {
             const markdown = new vscode.MarkdownString();
             markdown.appendMarkdown(`**${entry.name}** · AmForth assembler symbol`);
-            markdown.appendCodeblock(`Address: ${entry.address.startsWith('0x') ? entry.address : `0x${entry.address}`}\nSection: ${entry.section}\nSize: ${entry.size.startsWith('0x') ? entry.size : `0x${entry.size}`}\nFlags: ${entry.flags}`, 'text');
+            const details = [
+              `Address: ${entry.address.startsWith('0x') || entry.address.startsWith('0X') ? entry.address : `0x${entry.address}`}`,
+              `Section: ${entry.section}`,
+              `Size: ${entry.size.startsWith('0x') || entry.size.startsWith('0X') ? entry.size : `0x${entry.size}`}`
+            ];
+            if (entry.flags) details.push(`Flags: ${entry.flags}`);
+            markdown.appendCodeblock(details.join('\n'), 'text');
             markdown.appendMarkdown('\n\nResolved for transpilation by `symbol`.');
             appendTocLocation(markdown, await findTocEntry(document, entry.name));
             markdown.isTrusted = false;
@@ -822,6 +981,8 @@ function makeForthProvider(context, symbolProvider) {
       const markdown = new vscode.MarkdownString();
       if (entry.isLocalBuffer) {
         markdown.appendMarkdown(`**${entry.word}** · \`${entry.definingWord}\` *(current file)*`);
+      } else if (entry.isHeadless) {
+        markdown.appendMarkdown(`**${entry.symbol}** · ${entry.type}`);
       } else {
         markdown.appendMarkdown(`**${entry.word}**`);
       }
@@ -878,7 +1039,7 @@ function makeForthProvider(context, symbolProvider) {
         }
       }
       const entries = [...merged.values()]
-        .filter(entry => entry.word.toLowerCase().startsWith(prefix))
+        .filter(entry => !entry.isHeadless && entry.word.toLowerCase().startsWith(prefix))
         .sort((a, b) => a.word.localeCompare(b.word));
       return entries.map(entry => {
         let kind = vscode.CompletionItemKind.Function;
@@ -2780,11 +2941,12 @@ function makeWorkspaceSymbolProvider(forthProvider, macroStore) {
         const isPreferred = toc.uri.fsPath === preferredTocPath;
         for (const entry of toc.words.values()) {
           const location = entry.location || entry.tocLocation;
-          if (!location) continue;
-          const key = entry.word.toLowerCase();
+          const displayName = entry.word || entry.symbol;
+          if (!location || !displayName) continue;
+          const key = entry.isHeadless ? `\0${displayName.toLowerCase()}` : displayName.toLowerCase();
           const existing = uniqueWords.get(key);
           if (!existing || (!existing.entry.location && entry.location)) {
-            uniqueWords.set(key, { entry, location, isPreferred: existing ? existing.isPreferred : isPreferred });
+            uniqueWords.set(key, { entry, displayName, location, isPreferred: existing ? existing.isPreferred : isPreferred });
           }
         }
       }
@@ -2793,7 +2955,7 @@ function makeWorkspaceSymbolProvider(forthProvider, macroStore) {
 
       // 1. Forth dictionary words (and their associated assembler symbols when
       //    the query matches an associated symbol rather than the word itself).
-      for (const { entry, location, isPreferred } of uniqueWords.values()) {
+      for (const { entry, displayName, location, isPreferred } of uniqueWords.values()) {
         if (token?.isCancellationRequested) return [];
         const containerParts = [];
         if (entry.type) containerParts.push(entry.type);
@@ -2801,13 +2963,13 @@ function makeWorkspaceSymbolProvider(forthProvider, macroStore) {
         containerParts.push(formatRelativePath(location.uri));
         const containerName = containerParts.join(' · ');
 
-        const wordScore = scoreWorkspaceSymbol(entry.word, containerName, queryTerms);
+        const wordScore = scoreWorkspaceSymbol(displayName, containerName, queryTerms);
         if (wordScore >= 0) {
           candidates.push({
             score: wordScore,
             sourcePriority: 0,
             isPreferred,
-            name: entry.word,
+            name: displayName,
             kind: symbolKindForTocType(entry.type),
             containerName,
             location
@@ -2819,7 +2981,7 @@ function makeWorkspaceSymbolProvider(forthProvider, macroStore) {
 
         // Pick at most one best-matching associated symbol (e.g. `PLUS` or `XT_PLUS`)
         // so each Forth word still produces only a single search result.
-        const assocContainer = [entry.word, ...containerParts].join(' · ');
+        const assocContainer = [displayName, ...containerParts].join(' · ');
         let bestSym;
         let bestScore = Infinity;
         for (const symName of associatedSymbolsForTocEntry(entry)) {
