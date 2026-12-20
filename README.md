@@ -37,7 +37,7 @@ The language modes provide architecture-appropriate line and block comments, bra
 
 ## Completions, signature help, and hover help
 
-Forth completion shows the word's stack effect and description when provided; hover shows those details and its source location. Definitions in the currently open Forth buffer (`:`, `:~`, `:immed`, `constant`, `2constant`, `variable`, `nvariable`, `2variable`, `dvariable`, `value`, `2value`, `dvalue`, `pvalue`, `user`, `create`, `<builds`, `buffer:`, `field:`, `defer`, `marker`, `synonym`, and `alias`) are parsed live—along with preceding and same-line `\`, `\#`, `\\`, and `( ... )` comments, including inline comments after trailing `allot`/initializer code or single-line `;` definitions—for immediate completion, hover, and Go to Definition before rebuilding `amforth.toc`.
+Forth completion shows the word's stack effect and description when provided; hover shows those details and its source location. Definitions in the currently open Forth buffer (`:`, `:~`, `:immed`, `constant`, `2constant`, `variable`, `nvariable`, `2variable`, `dvariable`, `value`, `2value`, `dvalue`, `pvalue`, `user`, `create`, `<builds`, `buffer:`, `field:`, `defer`, `marker`, `synonym`, and `alias`) are parsed live—along with preceding and same-line `\`, `\#`, and `( ... )` comments, including inline comments after trailing `allot`/initializer code or single-line `;` definitions—for immediate completion, hover, and Go to Definition before rebuilding `amforth.toc`.
 
 ![Completion Forth](doc/img/comp-forth.png)
 
@@ -68,7 +68,7 @@ Hover shows instruction descriptions and formats (including ARM branch/IT condit
 
 The VS Code **Outline** view, **Breadcrumbs**, and **Go to Symbol in Editor** (`Ctrl+Shift+O` / `Cmd+Shift+O`) are supported for Forth and ARM/RISC-V assembly files:
 
-* **Forth**: Lists `:`, `:~`, `:immed`, and `:noname` definitions (terminated by `;`, `;i`, or `;d`) as well as top-level `constant`, `variable`, `nvariable`, `value`, `pvalue`, `user`, `create`, `<builds`, `buffer:`, `field:`, `defer`, `marker`, `synonym`, and `alias` declarations, displaying nearby `( ... )` and `\#` / `\` / `\\` stack-effect comments as symbol detail while ignoring comments, strings, and `{ ... }` / `{{ ... }}` pass-through blocks.
+* **Forth**: Lists `:`, `:~`, `:immed`, and `:noname` definitions (terminated by `;`, `;i`, or `;d`) as well as top-level `constant`, `variable`, `nvariable`, `value`, `pvalue`, `user`, `create`, `<builds`, `buffer:`, `field:`, `defer`, `marker`, `synonym`, and `alias` declarations, displaying nearby `( ... )` and `\#` / `\` stack-effect comments as symbol detail while ignoring comments, strings, and `{ ... }` / `{{ ... }}` pass-through blocks.
 * **Assembly**: Lists `.macro ... .endm` definitions, `.equ`/`.eqv`/`.set`/`=` constants (plus ARM `.req` register aliases), AmForth32 dictionary macros (`CODEWORD`, `NOCODE`, `COLON`, `NOCOLON`, `IMMED`, `NOIMMED`, `NONAME`, `HEADLESS`, `ENVIRONMENT`, `ARM_COLON`, `DATA`, `NODATA`, `CONSTANT`, `NOCON`, `ENV_CONSTANT`, `ARM_CONSTANT`, `VARIABLE`, `NOVAR`, `DVARIABLE`, `NODVAR`, `NVARIABLE`, `NONVAR`, `USER`, `UVAR`, `VALUE`, `NOVAL`, `PVALUE`, `NOPVAL`, `DEFER`, `UDEFER`, `CODEALIAS`, `COLONALIAS`, and RISC-V `CSR`), and named labels (nesting inner labels under their enclosing dictionary macro block and local `.L` labels under top-level labels).
 
 

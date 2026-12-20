@@ -2080,19 +2080,16 @@ function getForthDefiningWordInfo(wordLower) {
 const forthDocumentCache = new WeakMap();
 
 /**
- * If `text` at `pos` begins a Forth line comment (`\`, `\#`, `\\`, `\\#`, etc.),
- * returns the offset where the comment body begins; otherwise returns `-1`.
- * Single `\` / `\#` requires whitespace or end-of-line after it; repeated `\\`
- * (two or more backslashes, optionally followed by `#`) always starts a comment.
+ * If `text` at `pos` begins a Forth line comment (`\` or `\#` followed by
+ * whitespace or end-of-line), returns the offset where the comment body begins;
+ * otherwise returns `-1`.
  */
 function matchForthLineCommentStart(text, pos) {
   const len = text.length;
   if (pos >= len || text[pos] !== '\\') return -1;
-  let end = pos;
-  while (end < len && text[end] === '\\') end += 1;
-  const slashCount = end - pos;
+  let end = pos + 1;
   if (end < len && text[end] === '#') end += 1;
-  if (slashCount === 1 && end < len && !/[ \t\r\n]/.test(text[end])) return -1;
+  if (end < len && !/[ \t\r\n]/.test(text[end])) return -1;
   return end;
 }
 
@@ -2115,7 +2112,7 @@ function parseForthCommentText(rawText) {
 }
 
 /**
- * Extracts immediately preceding `\`, `\#`, or `\\` comment lines (up to 6)
+ * Extracts immediately preceding `\` or `\#` comment lines (up to 6)
  * above `defOffset` in a Forth buffer, stopping at blank lines, non-comments,
  * or horizontal separator bars.
  */
@@ -2125,7 +2122,7 @@ function extractForthPrecedingComment(document, defOffset) {
   for (let line = defLine - 1; line >= 0 && line >= defLine - 6; line -= 1) {
     const raw = document.lineAt(line).text.trim();
     if (!raw) break;
-    const match = raw.match(/^(?:\\{2,}#?|\\#?(?=\s|$))\s*(.*)$/);
+    const match = raw.match(/^\\#?(?=\s|$)\s*(.*)$/);
     if (!match) break;
     const content = match[1].trim();
     if (!content || /^[-=*#~_]+$/.test(content)) break;
@@ -2211,7 +2208,7 @@ function parseForthDocument(document) {
 
   /**
    * Reads stack-effect comments and an optional inline description (`( ... )`,
-   * `\ ...`, `\# ...`, or `\\ ...`) immediately following a definition header.
+   * `\ ...`, or `\# ...`) immediately following a definition header.
    * Crossing a newline is allowed only for colon definitions and only when the
    * comment contains `--`.
    */
@@ -2233,7 +2230,7 @@ function parseForthDocument(document) {
         skipHorizontalWs();
         crossedNewline = true;
       }
-      // Same-line `\ ...`, `\# ...`, or `\\ ...` comment carrying an optional
+      // Same-line `\ ...` or `\# ...` comment carrying an optional
       // `( ... -- ... )` stack effect and/or prose description.
       if (!crossedNewline && pos < len && text[pos] === '\\') {
         const commentStart = matchForthLineCommentStart(text, pos);
@@ -2278,7 +2275,7 @@ function parseForthDocument(document) {
 
   /**
    * Peeks ahead on the current line from `startOffset` (without moving `pos`)
-   * to capture a trailing inline comment (`\`, `\#`, `\\`, or `( ... )`) that
+   * to capture a trailing inline comment (`\`, `\#`, or `( ... )`) that
    * follows allocation or initialization code (such as `9 allot` or `true x !`)
    * or post-colon modifiers (`immediate`), stopping before any subsequent
    * defining word on the same line.
@@ -2327,7 +2324,7 @@ function parseForthDocument(document) {
         continue;
       }
 
-      // Line comment (`\`, `\#`, `\\`, etc.) ends the line and supplies the trailing comment.
+      // Line comment (`\` or `\#`) ends the line and supplies the trailing comment.
       if (text[p] === '\\') {
         const commentStart = matchForthLineCommentStart(text, p);
         if (commentStart >= 0) {
@@ -2429,7 +2426,7 @@ function parseForthDocument(document) {
     }
 
     // Skip `\` and `\#` line comments (including separator lines such as `\ ----`).
-    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\\\-=*]/.test(text[pos + 1]))) {
+    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\-=*]/.test(text[pos + 1]))) {
       skipToEndOfLine();
       continue;
     }
@@ -4049,7 +4046,7 @@ function isForthPositionInCommentOrString(document, position) {
       pos = closeIdx + 1;
       continue;
     }
-    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\\\-=*]/.test(text[pos + 1]))) {
+    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\-=*]/.test(text[pos + 1]))) {
       let end = pos;
       while (end < len && !isLineBreak(text[end])) end += 1;
       if (end >= targetOffset) return true;
