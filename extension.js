@@ -1097,7 +1097,7 @@ function makeForthProvider(context, symbolProvider) {
       return entries.map(entry => {
         let kind = vscode.CompletionItemKind.Function;
         if (/^(?:ENV_|2)?CONSTANT$/.test(entry.type)) kind = vscode.CompletionItemKind.Constant;
-        else if (/^(?:D|N|2)?VARIABLE$|^(?:D|2)?VALUE$|^USER$|^CREATE$/.test(entry.type)) kind = vscode.CompletionItemKind.Variable;
+        else if (/^(?:D|N|2)?VARIABLE$|^(?:D|2|P)?VALUE$|^USER$|^CREATE$|^BUFFER$|^FIELD$/.test(entry.type)) kind = vscode.CompletionItemKind.Variable;
         else if (/^(?:CODE|COLON)?ALIAS$/.test(entry.type)) kind = vscode.CompletionItemKind.Reference;
         const item = new vscode.CompletionItem(entry.word, kind);
         item.filterText = entry.word;
@@ -2030,9 +2030,10 @@ const FORTH_TOKEN_CONSUMERS = new Set([
   'char', '[char]', "'", "[']", 'postpone', '[compile]', 'to', 'is', 'pp',
   'symbol', 'vaddr', 'see', 'forget', 'show', '[defined]', '[undefined]'
 ]);
-const FORTH_STRING_WORDS = new Set(['s"', '."', 'abort"']);
+const FORTH_STRING_WORDS = new Set(['s"', 'c"', '."', 'abort"']);
 const FORTH_COLON_STARTERS = new Set([':', ':~', ':immed', ':noname']);
 const FORTH_COLON_ENDERS = new Set([';', ';i', ';d']);
+const FORTH_POST_COLON_MODIFIERS = new Set(['immediate', 'compile-only', 'inline']);
 
 /**
  * Maps top-level AmForth32 Forth defining words (other than `:`, `:~`,
@@ -2053,14 +2054,21 @@ function getForthDefiningWordInfo(wordLower) {
     case 'value':
     case '2value':
     case 'dvalue':
+    case 'pvalue':
       return { kind: vscode.SymbolKind.Variable, tocType: 'VALUE' };
     case 'user':
       return { kind: vscode.SymbolKind.Variable, tocType: 'USER' };
     case 'create':
     case '<builds':
       return { kind: vscode.SymbolKind.Variable, tocType: 'CREATE' };
+    case 'buffer:':
+      return { kind: vscode.SymbolKind.Variable, tocType: 'BUFFER' };
+    case 'field:':
+      return { kind: vscode.SymbolKind.Variable, tocType: 'FIELD' };
     case 'defer':
       return { kind: vscode.SymbolKind.Function, tocType: 'DEFER' };
+    case 'marker':
+      return { kind: vscode.SymbolKind.Function, tocType: 'COLON' };
     case 'synonym':
     case 'alias':
       return { kind: vscode.SymbolKind.Function, tocType: 'ALIAS', skipExtraToken: true };
@@ -2072,18 +2080,54 @@ function getForthDefiningWordInfo(wordLower) {
 const forthDocumentCache = new WeakMap();
 
 /**
- * Extracts up to two immediately preceding `\` / `\#` comment lines above
- * `defOffset` in a Forth buffer, skipping horizontal separator bars.
+ * If `text` at `pos` begins a Forth line comment (`\`, `\#`, `\\`, `\\#`, etc.),
+ * returns the offset where the comment body begins; otherwise returns `-1`.
+ * Single `\` / `\#` requires whitespace or end-of-line after it; repeated `\\`
+ * (two or more backslashes, optionally followed by `#`) always starts a comment.
+ */
+function matchForthLineCommentStart(text, pos) {
+  const len = text.length;
+  if (pos >= len || text[pos] !== '\\') return -1;
+  let end = pos;
+  while (end < len && text[end] === '\\') end += 1;
+  const slashCount = end - pos;
+  if (end < len && text[end] === '#') end += 1;
+  if (slashCount === 1 && end < len && !/[ \t\r\n]/.test(text[end])) return -1;
+  return end;
+}
+
+/**
+ * Splits a Forth line-comment body into an optional leading `( ... -- ... )`
+ * stack-effect signature and trailing prose description, ignoring decorative
+ * separator lines such as `----` or `====`.
+ */
+function parseForthCommentText(rawText) {
+  const trimmed = rawText.trim();
+  if (!trimmed || /^[-=*#~_]+$/.test(trimmed)) return { signature: '', description: '' };
+  const sigMatch = trimmed.match(/^((?:\([^)]*--[^)]*\)\s*)+)(.*)$/);
+  if (sigMatch) {
+    const signature = sigMatch[1].replace(/\s+/g, ' ').trim();
+    const rest = sigMatch[2].trim();
+    const description = rest && !/^[-=*#~_]+$/.test(rest) ? rest : '';
+    return { signature, description };
+  }
+  return { signature: '', description: trimmed };
+}
+
+/**
+ * Extracts immediately preceding `\`, `\#`, or `\\` comment lines (up to 6)
+ * above `defOffset` in a Forth buffer, stopping at blank lines, non-comments,
+ * or horizontal separator bars.
  */
 function extractForthPrecedingComment(document, defOffset) {
   const defLine = document.positionAt(defOffset).line;
   const collected = [];
-  for (let line = defLine - 1; line >= 0 && line >= defLine - 2; line -= 1) {
+  for (let line = defLine - 1; line >= 0 && line >= defLine - 6; line -= 1) {
     const raw = document.lineAt(line).text.trim();
     if (!raw) break;
-    const match = raw.match(/^\\#?(?:\s+(.*))?$/);
+    const match = raw.match(/^(?:\\{2,}#?|\\#?(?=\s|$))\s*(.*)$/);
     if (!match) break;
-    const content = (match[1] || '').trim();
+    const content = match[1].trim();
     if (!content || /^[-=*#~_]+$/.test(content)) break;
     collected.unshift(content);
   }
@@ -2166,14 +2210,14 @@ function parseForthDocument(document) {
   };
 
   /**
-   * Reads stack-effect comments and an optional trailing same-line `\` / `\#`
-   * description immediately following a definition header. Crossing a newline
-   * is allowed only for colon definitions and only when the comment contains
-   * `--`.
+   * Reads stack-effect comments and an optional inline description (`( ... )`,
+   * `\ ...`, `\# ...`, or `\\ ...`) immediately following a definition header.
+   * Crossing a newline is allowed only for colon definitions and only when the
+   * comment contains `--`.
    */
   const readStackEffect = allowNextLine => {
     const parts = [];
-    let description = '';
+    const proseParts = [];
     let acceptedEnd = pos;
     let crossedNewline = false;
 
@@ -2181,7 +2225,7 @@ function parseForthDocument(document) {
       const saved = pos;
       skipHorizontalWs();
       if (pos < len && isLineBreak(text[pos])) {
-        if (!allowNextLine || parts.length > 0 || crossedNewline) {
+        if (!allowNextLine || parts.length > 0 || proseParts.length > 0 || crossedNewline) {
           pos = saved;
           break;
         }
@@ -2189,25 +2233,18 @@ function parseForthDocument(document) {
         skipHorizontalWs();
         crossedNewline = true;
       }
-      // Same-line `\# ...` or `\ ...` comment carrying an optional `( ... )` stack effect and/or prose description.
+      // Same-line `\ ...`, `\# ...`, or `\\ ...` comment carrying an optional
+      // `( ... -- ... )` stack effect and/or prose description.
       if (!crossedNewline && pos < len && text[pos] === '\\') {
-        const afterSlash = text[pos + 1] === '#' ? pos + 2 : pos + 1;
-        if (afterSlash >= len || isWs(text[afterSlash])) {
-          const lineStart = afterSlash;
+        const commentStart = matchForthLineCommentStart(text, pos);
+        if (commentStart >= 0) {
           skipToEndOfLine();
-          const restOfLine = text.slice(lineStart, pos).trim();
-          if (parts.length === 0) {
-            const sigMatch = restOfLine.match(/^((?:\([^)]*\)\s*)+)(.*)$/);
-            if (sigMatch) {
-              parts.push(sigMatch[1].replace(/\s+/g, ' ').trim());
-              description = sigMatch[2].trim();
-              acceptedEnd = pos;
-            } else if (restOfLine && !/^[-=*#~_]+$/.test(restOfLine)) {
-              description = restOfLine;
-            }
-          } else if (restOfLine && !/^[-=*#~_]+$/.test(restOfLine)) {
-            description = restOfLine;
+          const parsed = parseForthCommentText(text.slice(commentStart, pos));
+          if (parts.length === 0 && parsed.signature) {
+            parts.push(parsed.signature);
+            acceptedEnd = pos;
           }
+          if (parsed.description) proseParts.push(parsed.description);
           break;
         }
       }
@@ -2221,16 +2258,149 @@ function parseForthDocument(document) {
         break;
       }
       const rawComment = text.slice(pos, closeIdx + 1).replace(/\s+/g, ' ').trim();
-      if (crossedNewline && !rawComment.includes('--')) {
+      const isStackComment = rawComment.includes('--');
+      if (crossedNewline && !isStackComment) {
         pos = saved;
         break;
       }
-      parts.push(rawComment);
+      if (isStackComment) {
+        parts.push(rawComment);
+      } else {
+        const inner = rawComment.slice(1, -1).trim();
+        if (inner && !/^[-=*#~_]+$/.test(inner)) proseParts.push(inner);
+      }
       pos = closeIdx + 1;
       acceptedEnd = pos;
     }
 
-    return { detail: parts.join(' '), description, endOffset: acceptedEnd };
+    return { detail: parts.join(' '), description: proseParts.join(' '), endOffset: acceptedEnd };
+  };
+
+  /**
+   * Peeks ahead on the current line from `startOffset` (without moving `pos`)
+   * to capture a trailing inline comment (`\`, `\#`, `\\`, or `( ... )`) that
+   * follows allocation or initialization code (such as `9 allot` or `true x !`)
+   * or post-colon modifiers (`immediate`), stopping before any subsequent
+   * defining word on the same line.
+   */
+  const peekSameLineTrailingComment = (startOffset, options) => {
+    const allowedWords = options?.allowedWords;
+    let p = startOffset;
+    const trailingStack = [];
+    const trailingProse = [];
+    const clearTrailing = () => {
+      trailingStack.length = 0;
+      trailingProse.length = 0;
+    };
+    const skipLineWs = () => {
+      while (p < len && (text[p] === ' ' || text[p] === '\t')) p += 1;
+    };
+    const readLineWord = () => {
+      skipLineWs();
+      if (p >= len || isLineBreak(text[p])) return undefined;
+      const start = p;
+      while (p < len && !isWs(text[p])) p += 1;
+      return text.slice(start, p);
+    };
+
+    while (p < len && !isLineBreak(text[p])) {
+      skipLineWs();
+      if (p >= len || isLineBreak(text[p])) break;
+
+      // Skip same-line `{ ... }` / `{{ ... }}` pass-through blocks; stop if unclosed on this line.
+      if (text.startsWith('{{', p)) {
+        if (allowedWords) break;
+        const endIdx = text.indexOf('}}', p + 2);
+        const lineEnd = text.slice(p).search(/[\r\n]/);
+        if (endIdx < 0 || (lineEnd >= 0 && endIdx > p + lineEnd)) return { detail: '', description: '' };
+        p = endIdx + 2;
+        clearTrailing();
+        continue;
+      }
+      if (text[p] === '{') {
+        if (allowedWords) break;
+        const endIdx = text.indexOf('}', p + 1);
+        const lineEnd = text.slice(p).search(/[\r\n]/);
+        if (endIdx < 0 || (lineEnd >= 0 && endIdx > p + lineEnd)) return { detail: '', description: '' };
+        p = endIdx + 1;
+        clearTrailing();
+        continue;
+      }
+
+      // Line comment (`\`, `\#`, `\\`, etc.) ends the line and supplies the trailing comment.
+      if (text[p] === '\\') {
+        const commentStart = matchForthLineCommentStart(text, p);
+        if (commentStart >= 0) {
+          let lineEnd = commentStart;
+          while (lineEnd < len && !isLineBreak(text[lineEnd])) lineEnd += 1;
+          const parsed = parseForthCommentText(text.slice(commentStart, lineEnd));
+          if (trailingStack.length === 0 && parsed.signature) trailingStack.push(parsed.signature);
+          if (parsed.description) trailingProse.push(parsed.description);
+          break;
+        }
+      }
+
+      // Same-line `( ... )` comment.
+      if (text[p] === '(' && (p + 1 >= len || isWs(text[p + 1]))) {
+        const closeIdx = text.indexOf(')', p + 1);
+        const lineEnd = text.slice(p).search(/[\r\n]/);
+        if (closeIdx < 0 || (lineEnd >= 0 && closeIdx > p + lineEnd)) return { detail: '', description: '' };
+        const rawComment = text.slice(p, closeIdx + 1).replace(/\s+/g, ' ').trim();
+        if (rawComment.includes('--')) {
+          trailingStack.push(rawComment);
+        } else {
+          const inner = rawComment.slice(1, -1).trim();
+          if (inner && !/^[-=*#~_]+$/.test(inner)) trailingProse.push(inner);
+        }
+        p = closeIdx + 1;
+        continue;
+      }
+
+      const word = readLineWord();
+      if (!word) break;
+      const lower = word.toLowerCase();
+
+      // Stop before another definition (or disallowed trailing word after `;`) on the same line.
+      if (allowedWords) {
+        if (!allowedWords.has(lower)) break;
+        clearTrailing();
+        continue;
+      }
+      if (FORTH_COLON_STARTERS.has(lower) || getForthDefiningWordInfo(lower)) {
+        break;
+      }
+
+      // Non-comment code appeared after any earlier `( ... )` comment, so clear it.
+      clearTrailing();
+
+      if (FORTH_STRING_WORDS.has(lower)) {
+        if (p < len && (text[p] === ' ' || text[p] === '\t')) p += 1;
+        while (p < len && !isLineBreak(text[p])) {
+          if (text[p] === '"') { p += 1; break; }
+          p += 1;
+        }
+        continue;
+      }
+      if (/^(?:s|c|abort|\.)?"/i.test(word)) {
+        const quoteIdx = word.indexOf('"');
+        if (word.indexOf('"', quoteIdx + 1) < 0) {
+          if (p < len && (text[p] === ' ' || text[p] === '\t')) p += 1;
+          while (p < len && !isLineBreak(text[p])) {
+            if (text[p] === '"') { p += 1; break; }
+            p += 1;
+          }
+        }
+        continue;
+      }
+      if (FORTH_TOKEN_CONSUMERS.has(lower)) {
+        readLineWord();
+      }
+    }
+
+    return {
+      detail: trailingStack.join(' '),
+      description: trailingProse.join(' ')
+    };
   };
 
   let activeColon = null;
@@ -2274,7 +2444,7 @@ function parseForthDocument(document) {
       if (activeColon) activeColon.lastEndOffset = pos;
       continue;
     }
-    if (/^(?:s|abort|\.)?"/i.test(token.text)) {
+    if (/^(?:s|c|abort|\.)?"/i.test(token.text)) {
       const quoteIdx = token.text.indexOf('"');
       if (token.text.indexOf('"', quoteIdx + 1) < 0) {
         skipQuotedString();
@@ -2293,7 +2463,18 @@ function parseForthDocument(document) {
     // Inside a colon definition, watch for `;` / `;i` / `;d` or column-0 recovery on unclosed definitions.
     if (activeColon) {
       if (FORTH_COLON_ENDERS.has(lower)) {
+        const finished = activeColon;
         closeActiveColon(token.end);
+        if (finished.defEntry && !finished.hasInlineDesc && document.positionAt(token.start).line === finished.startLine) {
+          const trailing = peekSameLineTrailingComment(pos, { allowedWords: FORTH_POST_COLON_MODIFIERS });
+          if (trailing.description) finished.defEntry.description = trailing.description;
+          if (!finished.defEntry.signature && trailing.detail) {
+            finished.defEntry.signature = trailing.detail;
+            finished.symbol.detail = finished.definingWord === ':'
+              ? trailing.detail
+              : `${finished.definingWord} · ${trailing.detail}`;
+          }
+        }
         continue;
       }
       if (FORTH_COLON_STARTERS.has(lower) && isAtLineStart(token.start)) {
@@ -2322,7 +2503,7 @@ function parseForthDocument(document) {
         selectionRange
       );
       symbols.push(symbol);
-      addDefinition({
+      const defEntry = {
         word: nameToken.text,
         type: lower === ':immed' ? 'IMMED' : 'COLON',
         definingWord: lower,
@@ -2331,8 +2512,18 @@ function parseForthDocument(document) {
         location: new vscode.Location(document.uri, selectionRange),
         line: selectionRange.start.line,
         isLocalBuffer: true
-      });
-      activeColon = { symbol, startOffset: token.start, minEndOffset, lastEndOffset: minEndOffset };
+      };
+      addDefinition(defEntry);
+      activeColon = {
+        symbol,
+        defEntry,
+        definingWord: lower,
+        startOffset: token.start,
+        startLine: selectionRange.start.line,
+        hasInlineDesc: !!inlineDesc,
+        minEndOffset,
+        lastEndOffset: minEndOffset
+      };
       continue;
     }
 
@@ -2352,7 +2543,8 @@ function parseForthDocument(document) {
     }
 
     // Top-level defining words (`constant`, `2constant`, `variable`, `nvariable`, `2variable`, `dvariable`,
-    // `value`, `2value`, `dvalue`, `user`, `create`, `<builds`, `defer`, `synonym`, `alias`).
+    // `value`, `2value`, `dvalue`, `pvalue`, `user`, `create`, `<builds`, `buffer:`, `field:`, `defer`,
+    // `marker`, `synonym`, `alias`).
     const defInfo = getForthDefiningWordInfo(lower);
     if (defInfo) {
       const nameToken = readRawWord();
@@ -2364,17 +2556,24 @@ function parseForthDocument(document) {
         if (extraToken) endOffset = extraToken.end;
       }
       const stack = readStackEffect(false);
+      let detail = stack.detail;
+      let inlineDesc = stack.description;
+      if (!inlineDesc) {
+        const trailing = peekSameLineTrailingComment(pos);
+        if (!detail && trailing.detail) detail = trailing.detail;
+        if (trailing.description) inlineDesc = trailing.description;
+      }
       if (stack.endOffset > endOffset) endOffset = stack.endOffset;
       const selectionRange = new vscode.Range(document.positionAt(nameToken.start), document.positionAt(nameToken.end));
       const symbol = new vscode.DocumentSymbol(
         nameToken.text,
-        stack.detail || lower,
+        detail || lower,
         defInfo.kind,
         new vscode.Range(document.positionAt(token.start), document.positionAt(endOffset)),
         selectionRange
       );
       symbols.push(symbol);
-      let description = stack.description || extractForthPrecedingComment(document, token.start);
+      let description = inlineDesc || extractForthPrecedingComment(document, token.start);
       if (!description && extraToken) {
         description = `${lower === 'synonym' ? 'Synonym' : 'Alias'} for \`${extraToken.text}\`.`;
       }
@@ -2382,7 +2581,7 @@ function parseForthDocument(document) {
         word: nameToken.text,
         type: defInfo.tocType,
         definingWord: lower,
-        signature: stack.detail,
+        signature: detail,
         description,
         location: new vscode.Location(document.uri, selectionRange),
         line: selectionRange.start.line,
