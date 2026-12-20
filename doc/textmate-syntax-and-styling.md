@@ -25,7 +25,7 @@ The root scope applies throughout a document. Rules in each grammar add more spe
 | Forth control and words | `keyword.control.forth`, `keyword.other.forth`, `keyword.other.directive.forth` | Forth control-flow/compilation words, common Forth words and attributes, and include or vocabulary directives. |
 | Forth declarations | `storage.type.forth`, `constant.other.forth`, `variable.other.forth` | Defining words and names introduced by `constant`, `value`, and related declarations. |
 | AmForth assembler-symbol syntax | `keyword.control.transpile.forth`, `constant.other.assembler-symbol.forth`, `keyword.other.transpile.forth` | Parts of the Forth `symbol ... [execute]` form, used by the transpilation syntax. |
-| AmForth assembler pass-through | `meta.passthrough.forth`, `punctuation.definition.passthrough.begin.forth`, `punctuation.definition.passthrough.end.forth`, `comment.block.passthrough.forth` | `{ ... }` and `{{ ... }}` pass-through blocks in Forth, treated as uniform comment-like blocks rather than Forth code. |
+| AmForth assembler pass-through | `meta.passthrough.forth`, `punctuation.definition.passthrough.begin.forth`, `punctuation.definition.passthrough.end.forth`, `comment.block.passthrough.forth` | Whitespace-separated `{ ... }` and `{{ ... }}` pass-through blocks in Forth, treated as uniform comment-like blocks rather than Forth code. |
 
 Some rules also assign `meta.*` scopes to larger constructs, such as a Forth definition or declaration. These describe the surrounding syntactic construct and can serve as broader selectors; the more specific capture scopes identify the individual words inside it.
 

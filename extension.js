@@ -2192,14 +2192,29 @@ function parseForthDocument(document) {
     }
   };
 
+  const findStandaloneToken = (token, fromPos) => {
+    const tokenLen = token.length;
+    let idx = text.indexOf(token, fromPos);
+    while (idx >= 0) {
+      const beforeOk = idx === 0 || isWs(text[idx - 1]);
+      const afterIdx = idx + tokenLen;
+      const afterOk = afterIdx >= len || isWs(text[afterIdx]);
+      if (beforeOk && afterOk) return idx;
+      idx = text.indexOf(token, idx + 1);
+    }
+    return -1;
+  };
+
   const skipPassthrough = () => {
-    if (text.startsWith('{{', pos)) {
-      const endIdx = text.indexOf('}}', pos + 2);
+    const beforeOk = pos === 0 || isWs(text[pos - 1]);
+    if (!beforeOk) return false;
+    if (text.startsWith('{{', pos) && (pos + 2 >= len || isWs(text[pos + 2]))) {
+      const endIdx = findStandaloneToken('}}', pos + 2);
       pos = endIdx >= 0 ? endIdx + 2 : len;
       return true;
     }
-    if (text[pos] === '{') {
-      const endIdx = text.indexOf('}', pos + 1);
+    if (text[pos] === '{' && (pos + 1 >= len || isWs(text[pos + 1]))) {
+      const endIdx = findStandaloneToken('}', pos + 1);
       pos = endIdx >= 0 ? endIdx + 1 : len;
       return true;
     }
@@ -2304,19 +2319,20 @@ function parseForthDocument(document) {
       skipLineWs();
       if (p >= len || isLineBreak(text[p])) break;
 
-      // Skip same-line `{ ... }` / `{{ ... }}` pass-through blocks; stop if unclosed on this line.
-      if (text.startsWith('{{', p)) {
+      // Skip same-line whitespace-separated `{ ... }` / `{{ ... }}` pass-through blocks; stop if unclosed on this line.
+      const beforeBraceOk = p === 0 || isWs(text[p - 1]);
+      if (beforeBraceOk && text.startsWith('{{', p) && (p + 2 >= len || isWs(text[p + 2]))) {
         if (allowedWords) break;
-        const endIdx = text.indexOf('}}', p + 2);
+        const endIdx = findStandaloneToken('}}', p + 2);
         const lineEnd = text.slice(p).search(/[\r\n]/);
         if (endIdx < 0 || (lineEnd >= 0 && endIdx > p + lineEnd)) return { detail: '', description: '' };
         p = endIdx + 2;
         clearTrailing();
         continue;
       }
-      if (text[p] === '{') {
+      if (beforeBraceOk && text[p] === '{' && (p + 1 >= len || isWs(text[p + 1]))) {
         if (allowedWords) break;
-        const endIdx = text.indexOf('}', p + 1);
+        const endIdx = findStandaloneToken('}', p + 1);
         const lineEnd = text.slice(p).search(/[\r\n]/);
         if (endIdx < 0 || (lineEnd >= 0 && endIdx > p + lineEnd)) return { detail: '', description: '' };
         p = endIdx + 1;
@@ -4205,7 +4221,7 @@ function registerForthPassthroughDecorator(context) {
   const decorationType = vscode.window.createTextEditorDecorationType({
     color: new vscode.ThemeColor('amforth32.passthroughForeground')
   });
-  const tokenPattern = /\\[^\r\n]*|\([^)]*(?:\)|$)|(?:s|c|abort|\.)?"(?:\\.|[^"\\])*"|\bchar\s+\S+|\{\{([\s\S]*?)(?:\}\}|$)|\{([\s\S]*?)(?:\}|$)/gi;
+  const tokenPattern = /(?<!\S)\\(?:#?(?!\S)|[-=*])[^\r\n]*|\([^)]*(?:\)|$)|(?:s|c|abort|\.)?"(?:\\.|[^"\\])*"|\bchar\s+\S+|(?<!\S)\{\{(?!\S)([\s\S]*?)(?:(?<!\S)\}\}(?!\S)|$)|(?<!\S)\{(?!\S)([\s\S]*?)(?:(?<!\S)\}(?!\S)|$)/gi;
 
   const updateEditor = editor => {
     if (!editor) return;

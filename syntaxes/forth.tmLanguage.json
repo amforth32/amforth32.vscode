@@ -37,12 +37,12 @@
       "patterns": [
         {
           "name": "meta.passthrough.forth",
-          "begin": "\\{\\{",
+          "begin": "(?<!\\S)\\{\\{(?!\\S)",
           "beginCaptures": {
             "0": {
             }
           },
-          "end": "\\}\\}",
+          "end": "(?<!\\S)\\}\\}(?!\\S)",
           "endCaptures": {
             "0": {
             }
@@ -51,12 +51,12 @@
         },
         {
           "name": "meta.passthrough.forth",
-          "begin": "\\{",
+          "begin": "(?<!\\S)\\{(?!\\S)",
           "beginCaptures": {
             "0": {
             }
           },
-          "end": "\\}",
+          "end": "(?<!\\S)\\}(?!\\S)",
           "endCaptures": {
             "0": {
             }
