@@ -1,7 +1,7 @@
 {
   "name": "amforth32",
   "displayName": "AMFORTH32",
-  "description": "Intellisense for amforth 32, ARM Cortex-M3/4 and RV32IM assembly.",
+  "description": "Intellisense for amforth32, ARM Cortex-M3/4 and RV32IM assembly.",
   "version": "0.8.0",
   "publisher": "local",
   "icon": "images/icon.png",
