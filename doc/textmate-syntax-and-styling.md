@@ -16,7 +16,7 @@ The root scope applies throughout a document. Rules in each grammar add more spe
 
 | Category | Example scopes | Used for |
 | --- | --- | --- |
-| Comments | `comment.line.forth`, `comment.block.forth`, `comment.line.double-slash`, `comment.block` | Forth backslash and parenthesized comments; assembly line and block comments. RISC-V recognizes `#` line comments anywhere on a line, while ARM recognizes `#` line comments when `#` is the first non-whitespace character on the line. |
+| Comments | `comment.line.forth`, `comment.block.forth`, `comment.line.double-slash`, `comment.block` | Forth whitespace-separated `\`, `\#`, and `( ... )` comments; assembly line and block comments. RISC-V recognizes `#` line comments anywhere on a line, while ARM recognizes `#` line comments when `#` is the first non-whitespace character on the line. |
 | Strings and characters | `string.quoted.double.forth`, `string.quoted.double.assembly`, `constant.character.forth`, `constant.character.escape` | Quoted text, Forth string prefixes, character literals, and escaped characters. |
 | Numbers and constants | `constant.numeric.forth`, `constant.numeric.hex`, `constant.numeric.binary`, `constant.numeric.decimal`, `constant.language.forth`, `constant.language.assembly` | Numeric forms, Forth booleans, and assembly words such as `true`, `false`, and `null`. |
 | Instructions and directives | `keyword.instruction.arm`, `keyword.instruction.riscv`, `keyword.directive.assembly` | Architecture-specific opcodes and assembler directives or control directives. |

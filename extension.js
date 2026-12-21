@@ -2080,13 +2080,14 @@ function getForthDefiningWordInfo(wordLower) {
 const forthDocumentCache = new WeakMap();
 
 /**
- * If `text` at `pos` begins a Forth line comment (`\` or `\#` followed by
- * whitespace or end-of-line), returns the offset where the comment body begins;
- * otherwise returns `-1`.
+ * If `text` at `pos` begins a whitespace-separated Forth line comment (`\` or
+ * `\#`), returns the offset where the comment body begins; otherwise returns
+ * `-1`.
  */
 function matchForthLineCommentStart(text, pos) {
   const len = text.length;
   if (pos >= len || text[pos] !== '\\') return -1;
+  if (pos > 0 && !/[ \t\r\n]/.test(text[pos - 1])) return -1;
   let end = pos + 1;
   if (end < len && text[end] === '#') end += 1;
   if (end < len && !/[ \t\r\n]/.test(text[end])) return -1;
@@ -2260,7 +2261,7 @@ function parseForthDocument(document) {
           break;
         }
       }
-      if (pos >= len || text[pos] !== '(' || (pos + 1 < len && !isWs(text[pos + 1]))) {
+      if (pos >= len || text[pos] !== '(' || (pos > 0 && !isWs(text[pos - 1])) || (pos + 1 < len && !isWs(text[pos + 1]))) {
         pos = saved;
         break;
       }
@@ -2354,7 +2355,7 @@ function parseForthDocument(document) {
       }
 
       // Same-line `( ... )` comment.
-      if (text[p] === '(' && (p + 1 >= len || isWs(text[p + 1]))) {
+      if (text[p] === '(' && (p === 0 || isWs(text[p - 1])) && (p + 1 >= len || isWs(text[p + 1]))) {
         const closeIdx = text.indexOf(')', p + 1);
         const lineEnd = text.slice(p).search(/[\r\n]/);
         if (closeIdx < 0 || (lineEnd >= 0 && closeIdx > p + lineEnd)) return { detail: '', description: '' };
@@ -2435,14 +2436,14 @@ function parseForthDocument(document) {
     if (skipPassthrough()) continue;
 
     // Skip `(` comments (standard whitespace-delimited paren comments).
-    if (text[pos] === '(' && (pos + 1 >= len || isWs(text[pos + 1]))) {
+    if (text[pos] === '(' && (pos === 0 || isWs(text[pos - 1])) && (pos + 1 >= len || isWs(text[pos + 1]))) {
       const closeIdx = text.indexOf(')', pos + 1);
       pos = closeIdx >= 0 ? closeIdx + 1 : len;
       continue;
     }
 
-    // Skip `\` and `\#` line comments (including separator lines such as `\ ----`).
-    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\-=*]/.test(text[pos + 1]))) {
+    // Skip whitespace-separated `\` and `\#` line comments.
+    if (matchForthLineCommentStart(text, pos) >= 0) {
       skipToEndOfLine();
       continue;
     }
@@ -4056,13 +4057,13 @@ function isForthPositionInCommentOrString(document, position) {
   while (pos < len) {
     while (pos < len && isWs(text[pos])) pos += 1;
     if (pos >= len) break;
-    if (text[pos] === '(' && (pos + 1 >= len || isWs(text[pos + 1]))) {
+    if (text[pos] === '(' && (pos === 0 || isWs(text[pos - 1])) && (pos + 1 >= len || isWs(text[pos + 1]))) {
       const closeIdx = text.indexOf(')', pos + 1);
       if (closeIdx < 0) return true;
       pos = closeIdx + 1;
       continue;
     }
-    if (text[pos] === '\\' && (pos + 1 >= len || /[\s#\-=*]/.test(text[pos + 1]))) {
+    if (matchForthLineCommentStart(text, pos) >= 0) {
       let end = pos;
       while (end < len && !isLineBreak(text[end])) end += 1;
       if (end >= targetOffset) return true;
@@ -4221,7 +4222,7 @@ function registerForthPassthroughDecorator(context) {
   const decorationType = vscode.window.createTextEditorDecorationType({
     color: new vscode.ThemeColor('amforth32.passthroughForeground')
   });
-  const tokenPattern = /(?<!\S)\\(?:#?(?!\S)|[-=*])[^\r\n]*|\([^)]*(?:\)|$)|(?:s|c|abort|\.)?"(?:\\.|[^"\\])*"|\bchar\s+\S+|(?<!\S)\{\{(?!\S)([\s\S]*?)(?:(?<!\S)\}\}(?!\S)|$)|(?<!\S)\{(?!\S)([\s\S]*?)(?:(?<!\S)\}(?!\S)|$)/gi;
+  const tokenPattern = /(?<!\S)\\#?(?!\S)[^\r\n]*|(?<!\S)\((?!\S)[^)]*(?:\)|$)|(?:s|c|abort|\.)?"(?:\\.|[^"\\])*"|\bchar\s+\S+|(?<!\S)\{\{(?!\S)([\s\S]*?)(?:(?<!\S)\}\}(?!\S)|$)|(?<!\S)\{(?!\S)([\s\S]*?)(?:(?<!\S)\}(?!\S)|$)/gi;
 
   const updateEditor = editor => {
     if (!editor) return;

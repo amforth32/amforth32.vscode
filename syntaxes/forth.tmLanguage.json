@@ -88,11 +88,11 @@
       "patterns": [
         {
           "name": "comment.line.forth",
-          "match": "\\\\.*$"
+          "match": "(?<!\\S)\\\\#?(?!\\S).*$"
         },
         {
           "name": "comment.block.forth",
-          "begin": "\\(",
+          "begin": "(?<!\\S)\\((?!\\S)",
           "end": "\\)"
         }
       ]
