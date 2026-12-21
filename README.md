@@ -96,7 +96,7 @@ Press **F12** or use **Ctrl/Cmd-click** in Forth and ARM/RISC-V assembly files t
 
 Run `make vsix` to create `build/amforth-asm-help-<version>.vsix`, then install it in VS Code with **Extensions: Install from VSIX...**. To replace an installed version, package the updated extension and install the new VSIX.
 
-The Makefile uses `npx` and the pinned `@vscode/vsce` 3.9.2 packaging tool; packaging may download that tool if it is not cached. You can also run `make install` to package and install with the `code` command, or `make clean` to remove the generated VSIX. Set `CODE` if your VS Code command is named differently (for example, `make install CODE=code-insiders`).
+The Makefile uses `npx` and the pinned `@vscode/vsce` 4.1.1 packaging tool (requires Node 22+); packaging may download that tool if it is not cached. You can also run `make install` to package and install with the `code` command, or `make clean` to remove the generated VSIX. Set `CODE` if your VS Code command is named differently (for example, `make install CODE=code-insiders`).
 
 
 ## Developing

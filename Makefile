@@ -1,6 +1,6 @@
 CODE ?= code
-# vsce 4.x requires Node 22; pin the Node 20+ compatible 3.x line.
-VSCE ?= npx --yes @vscode/vsce@3.9.2
+# vsce 4.x requires Node 22+.
+VSCE ?= npx --yes @vscode/vsce@4.1.1
 VERSION := $(shell node -p "require('./package.json').version")
 VSIX := build/amforth-asm-help-$(VERSION).vsix
 
